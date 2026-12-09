@@ -4986,13 +4986,32 @@ test("回到最新：一轮跑完后往上滑就出现（没有新内容也出�
   }
 });
 
+/**
+ * 让主进程认到"装了 omp-dynamic-workflows"：右上角的 workflow 入口读 omp 的插件登记文件（src/main/workflows/plugin-status.ts），
+ * 测试机不一定装着这个插件。返回要传给 start 的环境（PI_CONFIG_DIR 指到临时目录）和清理函数。
+ */
+async function workflowPluginEnv(): Promise<{ env: Record<string, string>; cleanup(): Promise<void> }> {
+  const configRoot = await mkdtemp(path.join(os.tmpdir(), "omp-studio-wf-plugin-"));
+  await mkdir(path.join(configRoot, "plugins"), { recursive: true });
+  await writeFile(
+    path.join(configRoot, "plugins", "omp-plugins.lock.json"),
+    JSON.stringify({ plugins: { "omp-dynamic-workflows": { version: "0.1.0", enabled: true } }, settings: {} }),
+    "utf8",
+  );
+  return {
+    env: { PI_CONFIG_DIR: configRoot },
+    cleanup: () => rm(configRoot, { recursive: true, force: true }),
+  };
+}
+
 // Workflow 面板（右栏）：入口按钮在子代理按钮左侧；打开后是同一套 file-preview
 // 外框，空状态和关掉互斥都走右栏既有规则。真实 run 数据由 workflow 扩展写盘，
 // 这里只验证壳和位置（不会调用模型）。
 test("dynamic workflow 面板:入口在子代理按钮左侧,打开右栏面板;切到子代理面板时收起", async () => {
   test.setTimeout(120_000);
   const firstPrompt = String(recordedUserEvents(loadTspFixture("hub-steer"))[0]!.event["text"]);
-  const { launched, cleanup } = await start("hub-steer");
+  const plugin = await workflowPluginEnv();
+  const { launched, cleanup } = await start("hub-steer", plugin.env);
   try {
     const { page } = launched;
     await sendFirst(page, firstPrompt);
@@ -5019,6 +5038,7 @@ test("dynamic workflow 面板:入口在子代理按钮左侧,打开右栏面板;
     await expect(page.getByTestId("workflows-panel")).toHaveCount(0);
   } finally {
     await cleanup();
+    await plugin.cleanup();
   }
 });
 
@@ -5030,7 +5050,11 @@ test("dynamic workflow 面板:显示本会话的 run、agent graph 和 subagent"
   const sessionFile = path.join(sessionRoot, "session.jsonl");
   const sessionId = "wf-e2e-session";
   const firstPrompt = String(recordedUserEvents(loadTspFixture("hub-steer"))[0]!.event["text"]);
-  const { launched, project, cleanup } = await start("hub-steer", { FAKE_TSP_SESSION_FILE: sessionFile });
+  const plugin = await workflowPluginEnv();
+  const { launched, project, cleanup } = await start("hub-steer", {
+    FAKE_TSP_SESSION_FILE: sessionFile,
+    ...plugin.env,
+  });
   try {
     const { page } = launched;
     await writeFile(
@@ -5142,6 +5166,7 @@ test("dynamic workflow 面板:显示本会话的 run、agent graph 和 subagent"
     await expect(panel.locator(".react-flow__edge")).toHaveCount(4);
   } finally {
     await cleanup();
+    await plugin.cleanup();
     await rm(sessionRoot, { recursive: true, force: true });
   }
 });

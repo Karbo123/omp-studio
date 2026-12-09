@@ -10,6 +10,11 @@ How to write it:
 
 ## [Unreleased]
 
+### Added
+
+- The session tree has a new Branches view: one node per user message (the circle is the turn number), forks drawn as one row per branch, collapsible and expandable; clicking a node does what clicking the row does (go back to before that message), and right-click forks, labels, goes back or copies the entry id.
+- The workflow button in the top bar is hidden when the omp-dynamic-workflows plugin is not installed (it used to open a panel that was always empty).
+
 ## [0.13.4] - 2026-12-08
 
 ### Fixed

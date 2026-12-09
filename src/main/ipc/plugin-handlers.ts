@@ -8,7 +8,8 @@ import { discoverPlugins, listPlugins, readPluginConfig, runPluginAction } from 
 import { serviceCwd } from "../service/service-omp.ts";
 import { getTaskPool } from "../tasks/runtime.ts";
 import { runOmpCommand } from "../usage/usage-service.ts";
-import { IpcValidationError, parseProjectId } from "./validate.ts";
+import { workflowPluginInstalled } from "../workflows/plugin-status.ts";
+import { IpcValidationError, parseProjectId, parseTaskId } from "./validate.ts";
 
 /** 安装要拉仓库、装依赖，比查询慢得多；超时会杀掉进程并报错。 */
 const READ_TIMEOUT_MS = 2 * 60 * 1000;
@@ -38,7 +39,11 @@ function validated<T>(parse: (value: unknown) => T, value: unknown): T {
   }
 }
 
-export const pluginHandlers: HandlerGroup<"listPlugins" | "discoverPlugins" | "getPluginConfig" | "runPluginAction"> = {
+export const pluginHandlers: HandlerGroup<
+  "listPlugins" | "discoverPlugins" | "getPluginConfig" | "runPluginAction" | "workflowsAvailable"
+> = {
+  // 右上角的 workflow 入口要不要出现：只读 omp 的插件登记文件，看有没有装了并启用的 omp-dynamic-workflows。
+  workflowsAvailable: async (taskId) => workflowPluginInstalled((await getTaskPool()).taskCwd(parseTaskId(taskId))),
   listPlugins: async (projectId) => listPlugins(await omp(READ_TIMEOUT_MS, projectId)),
   discoverPlugins: async (marketplace) =>
     discoverPlugins(await omp(READ_TIMEOUT_MS), validated(parseMarketplaceName, marketplace)),
