@@ -372,10 +372,12 @@ function buildGraph(
       const right = center + NODE_W / 2 + 36;
       if (outgoing.has(edge.from)) {
         const lane = source.y - 30;
+        const upper = source.y - 18;
         route = {
           path: roundedPolyline([
             { x: center, y: source.y },
-            { x: right, y: source.y },
+            { x: center, y: upper },
+            { x: right, y: upper },
             { x: right, y: lane },
             { x: center, y: lane },
             { x: center, y: source.y },
@@ -384,17 +386,19 @@ function buildGraph(
           labelY: lane + 10,
         };
       } else {
+        const loopBottom = source.y + NODE_H + 18;
         const loopTop = source.y - 22;
         route = {
           path: roundedPolyline([
             { x: center, y: source.y + NODE_H },
-            { x: right, y: source.y + NODE_H },
+            { x: center, y: loopBottom },
+            { x: right, y: loopBottom },
             { x: right, y: loopTop },
             { x: center, y: loopTop },
             { x: center, y: source.y },
           ]),
           labelX: center,
-          labelY: source.y + NODE_H + 10,
+          labelY: loopBottom + 10,
         };
       }
       type = "logic";
