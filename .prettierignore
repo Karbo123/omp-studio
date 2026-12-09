@@ -12,3 +12,6 @@ src/main/client-accounts/extension/vendor/
 fixtures/
 # 文档里的中文表格按现在的紧凑写法维护，不让 Prettier 补齐空格。
 *.md
+
+# 临时修复版打包目录
+release-fixed/

@@ -10,6 +10,7 @@ node_modules/
 dist/
 out/
 /release/
+/release-fixed/
 *.tsbuildinfo
 
 # e2e 失败时 Playwright 写的现场（error-context.md 等）
