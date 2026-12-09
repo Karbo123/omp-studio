@@ -1,6 +1,6 @@
 /* 顶栏中段的任务标签（spec §4.6）：条本身只占标签需要的宽度，剩下的空白留给窗口拖动；
    放不下时标签先等比收窄（标题省略），收到最窄还放不下才横向滚动（不画滚动条，滚轮可滚）。
-   标签样子：当前的是透明底 + 强调色描边（底边开口）和顶栏上的一条强调色基线；别的悬停才出底。按钮（当前标签：重开会话 + ×；别的：×）只在悬停时出来，
+   标签样子：当前的是透明底 + 强调色圆角描边；别的悬停才出底。按钮（当前标签：重开会话 + ×；别的：×）只在悬停时出来，
    绝对定位盖在标签右端，标题被盖住的那段渐隐掉：悬停不改任何尺寸，标签收窄或滚动时也不跳。
    没有状态图标时不留槽位，标题贴左。 */
 .task-tabs {
@@ -74,15 +74,14 @@
   background: transparent;
 }
 
-/* 选中标签：强调色描边，底边开口坐在顶栏基线上；不填底色，靠轮廓和基线区分。 */
+/* 选中标签：完整圆角矩形描边，四条边同色同粗；不填底色，只靠轮廓区分。 */
 .task-tab[data-active]::before {
   position: absolute;
   inset: 0;
   box-sizing: border-box;
   content: "";
   border: 1.5px solid var(--accent);
-  border-bottom: 0;
-  border-radius: var(--radius-md) var(--radius-md) 0 0;
+  border-radius: var(--radius-md);
   pointer-events: none;
 }
 
