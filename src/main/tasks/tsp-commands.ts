@@ -1,7 +1,14 @@
 // TSP 任务的会话命令：切模型 / 思考强度、读上下文报告、斜杠命令（`/compact` `/handoff` `/todo` 模式命令、`/goal`、`/fast` `/slow`）。
 // 都是往 omp 的输入框发命令（或点输入框卡片上的控件）再等 omp 的回应；一律串在任务的界面操作队列里（宿主的 `exclusive`）。
 import { setTimeout as sleep } from "node:timers/promises";
-import type { ContextReport, ModelKey, TaskState, TaskThinkingLevel } from "../../shared/ipc.ts";
+import type {
+  ContextDetail,
+  ContextDetailCategory,
+  ContextReport,
+  ModelKey,
+  TaskState,
+  TaskThinkingLevel,
+} from "../../shared/ipc.ts";
 import type { TspDocument } from "../../shared/tsp/document.ts";
 import {
   ACTION_CYCLE_THINKING,
@@ -16,7 +23,13 @@ import {
 } from "../../shared/tsp/composer-state.ts";
 import { compactionMark, compactionOutcome } from "../../shared/tsp/compaction.ts";
 import { errorLines, newErrorLine, warningLines } from "../../shared/tsp/error-lines.ts";
-import { ACTION_CONTEXT_REPORT, findContextReport } from "../../shared/tsp/context-report.ts";
+import {
+  ACTION_CONTEXT_REPORT,
+  findContextCategory,
+  findContextReport,
+  hasContextViewer,
+  type OmpContextReport,
+} from "../../shared/tsp/context-report.ts";
 import { deriveTaskStatus } from "../../shared/tsp/task-status.ts";
 import { findMessageTarget } from "../../shared/tsp/gate.ts";
 import { GOAL_TOASTS, findGoalDropPrompt } from "../../shared/tsp/goal.ts";
@@ -211,6 +224,34 @@ export class TspCommands {
     });
   }
 
+  /** 打开 omp 的 /context 报告；没有进程 / 输入框被占时 null。调用方已在 #exclusive 里。 */
+  async #openContextReport(): Promise<{ session: TspSession; shown: OmpContextReport } | null> {
+    const session = this.#host.session();
+    if (!session) return null;
+    const gate = findMessageTarget(session.document);
+    if (gate.kind !== "ready" || gate.approval) return null;
+    const targets = findComposerTargets(session.document);
+    if (targets?.context == null) return null;
+    session.sendEvent({ ev: "action", sf: targets.sf, id: targets.context, act: ACTION_CONTEXT_REPORT });
+    const shown = await this.#host.awaitDocument(
+      findContextReport,
+      PICKER_TIMEOUT_MS,
+      "omp did not show its context report",
+    );
+    return { session, shown };
+  }
+
+  /** 关掉 /context（概览 / 分类 / 单条状态都行）；调用方已在 #exclusive 里。 */
+  async #closeContextReport(session: TspSession, shown: OmpContextReport): Promise<void> {
+    if (shown.close === null) throw new Error("omp's context report has no Close button");
+    session.sendEvent({ ev: "action", sf: shown.sf, id: shown.close.id, act: shown.close.act });
+    await this.#host.awaitDocument(
+      (document) => (hasContextViewer(document) ? null : true),
+      CONFIRM_TIMEOUT_MS,
+      "omp did not close its context report",
+    );
+  }
+
   /**
    * omp 现算的上下文构成：点输入框上的上下文 meter（action `status.context`），omp 当场按会话现在的状态算一遍并弹出报告
    * （shared/tsp/context-report.ts），读完点报告的 Close。运行中也能读：正在生成的回复按已生成的部分算进 Messages。
@@ -219,26 +260,57 @@ export class TspCommands {
    */
   readContext(): Promise<ContextReport | null> {
     return this.#host.exclusive(async () => {
-      const session = this.#host.session();
-      if (!session) return null;
-      const gate = findMessageTarget(session.document);
-      if (gate.kind !== "ready" || gate.approval) return null;
-      const targets = findComposerTargets(session.document);
-      if (targets?.context == null) return null;
-      session.sendEvent({ ev: "action", sf: targets.sf, id: targets.context, act: ACTION_CONTEXT_REPORT });
-      const shown = await this.#host.awaitDocument(
-        findContextReport,
-        PICKER_TIMEOUT_MS,
-        "omp did not show its context report",
-      );
-      if (shown.close === null) throw new Error("omp's context report has no Close button");
-      session.sendEvent({ ev: "action", sf: shown.sf, id: shown.close.id, act: shown.close.act });
-      await this.#host.awaitDocument(
-        (document) => (findContextReport(document) === null ? true : null),
-        CONFIRM_TIMEOUT_MS,
-        "omp did not close its context report",
-      );
-      return shown.report;
+      const opened = await this.#openContextReport();
+      if (opened === null) return null;
+      await this.#closeContextReport(opened.session, opened.shown);
+      return opened.shown.report;
+    });
+  }
+
+  /**
+   * /context 的分类详情：报告打开后逐个分类 activate，读 omp 分类视图里的条目预览，再 Back 回概览；最后关报告。
+   * 只读有 token 的分类（0 token 的类别 omp 不会打开）；omp 某一类打不开时保留已读到的，继续关报告。
+   * 和 readContext 一样，调用期间渲染进程不画 omp 的 layer。
+   */
+  readContextDetail(): Promise<ContextDetail | null> {
+    return this.#host.exclusive(async () => {
+      const opened = await this.#openContextReport();
+      if (opened === null) return null;
+      const { session, shown } = opened;
+      const categories: ContextDetailCategory[] = [];
+      if (shown.overview !== null) {
+        for (let index = 0; index < shown.report.rows.length; index += 1) {
+          const row = shown.report.rows[index];
+          if (row === undefined || row.key === "free" || row.key === "buffer" || row.tokens <= 0) continue;
+          const item = shown.overview.items[index];
+          if (item === undefined) continue;
+          session.sendEvent({ ev: "activate", sf: shown.sf, id: shown.overview.id, item });
+          let view: Awaited<ReturnType<typeof findContextCategory>>;
+          try {
+            view = await this.#host.awaitDocument(
+              findContextCategory,
+              CONFIRM_TIMEOUT_MS,
+              "omp did not open the context category",
+            );
+          } catch {
+            break;
+          }
+          categories.push({ key: row.key, label: row.label, tokens: row.tokens, entries: view.entries });
+          if (view.back === null) break;
+          session.sendEvent({ ev: "action", sf: view.sf, id: view.back.id, act: view.back.act });
+          try {
+            await this.#host.awaitDocument(
+              findContextReport,
+              CONFIRM_TIMEOUT_MS,
+              "omp did not return to the context overview",
+            );
+          } catch {
+            break;
+          }
+        }
+      }
+      await this.#closeContextReport(session, shown);
+      return { report: shown.report, categories };
     });
   }
 

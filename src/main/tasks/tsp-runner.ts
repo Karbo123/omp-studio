@@ -6,6 +6,7 @@ import { mkdir, rm, stat, writeFile } from "node:fs/promises";
 import { stagedImagesRoot } from "./staged-images.ts";
 import path from "node:path";
 import type {
+  ContextDetail,
   ContextReport,
   PromptImage,
   DefaultModelInfo,
@@ -1515,6 +1516,10 @@ export class TspRunner {
 
   readContext(): Promise<ContextReport | null> {
     return this.#commands.readContext();
+  }
+
+  readContextDetail(): Promise<ContextDetail | null> {
+    return this.#commands.readContextDetail();
   }
 
   // ───── 旁路提问（/btw，tsp-btw.ts） ─────

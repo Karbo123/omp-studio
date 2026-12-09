@@ -66,6 +66,22 @@ describe("findContextReport（omp 18.18.6，hello 声明了 button：Close 是 b
 describe("findContextReport（omp 18.13.2 实录）", () => {
   it("按列表读出每类（id 换成驼峰，缩写数字照 omp 显示的），已用取 omp 写的 8.2K，窗口 = 已用 + 预留 + 剩余", () => {
     const first = replay("context-report-18.13").find((result) => result !== null);
+    expect(first?.overview).toEqual({
+      id: "o.overview/categories",
+      items: [
+        "system-prompt",
+        "skills",
+        "built-in-tools",
+        "custom-tools",
+        "user-messages",
+        "assistant-messages",
+        "assistant-thinking",
+        "tool-calls",
+        "tool-output",
+        "buffer",
+        "free",
+      ],
+    });
     expect(first?.report).toEqual({
       rows: [
         { key: "systemPrompt", label: "System Prompt (excluding Skills)", tokens: 3100 },

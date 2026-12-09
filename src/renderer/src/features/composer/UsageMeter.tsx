@@ -1,13 +1,17 @@
 // 输入框下方状态行右端的上下文条（ComposerStatus.tsx）：细横条 + 百分比，点开弹出上下文构成；
 // 任务里有回复后，构成左边一直带着按模型的本会话用量（ModelBreakdown）。
 import { useEffect, useState, type ReactNode } from "react";
-import type { ModelOption, ProjectId, TaskState } from "../../../../shared/ipc.ts";
+import type { ContextDetail, ModelOption, ProjectId, TaskState } from "../../../../shared/ipc.ts";
 import { useT } from "../../i18n/use-t.ts";
+import { ChevronLeft, ChevronRight } from "../../icons.tsx";
 import { DraftContextBreakdown, prefetchCompaction, TaskContextBreakdown } from "./ContextBreakdown.tsx";
+import { ContextDetails } from "./ContextDetails.tsx";
 import { hasModelUsage, ModelBreakdown, useModelUsage } from "./ModelBreakdown.tsx";
 import { Popover } from "../../ui/Popover.tsx";
 import { FlipText } from "../../ui/FlipText.tsx";
+import { reportErrorNow } from "../../ui/errors.ts";
 import { onStudioCommand } from "../palette/studio-command.ts";
+import { beginTspDrive, endTspDrive, type TspDrive } from "../tsp/tsp-store.ts";
 import { formatCount, formatPercent } from "./usage-format.ts";
 
 /** 横条：底 + 已用；`autoAt`（0–100）是自动压缩触发点，从它到末尾画一段斜条纹（预留），已用压在它上面。 */
@@ -28,12 +32,12 @@ function Bar({ percent, autoAt = null }: { percent: number; autoAt?: number | nu
   );
 }
 
-const contextWidth = 320;
-const usageWidth = 300;
+const contextWidth = 360;
+const detailWidth = 380;
 
 /**
  * 上下文占用：横条 + 百分比（已用/总量在悬停提示和构成里），点开是上下文构成（children，浮层开着时才挂载）。
- * 给了 task（任务里）且会话里已有回复时，浮层左边一直带着本会话用量（右边的构成不动）；否则浮层是单栏。
+ * 给了 task（任务里）时，构成上方是模型用量；点「查看内容」浮层向左展开详情（分类 + 条目，默认收起）。
  */
 function ContextButton({
   context,
@@ -46,14 +50,61 @@ function ContextButton({
 }) {
   const t = useT();
   const [open, setOpen] = useState(false);
+  const [detailsOpen, setDetailsOpen] = useState(false);
+  const [detail, setDetail] = useState<ContextDetail | null>(null);
+  const [detailLoading, setDetailLoading] = useState(false);
+  const [detailError, setDetailError] = useState<string | null>(null);
+  const taskId = task?.id;
   const usage = useModelUsage(task, open);
   // 斜杠命令 /context：打开上下文构成。
   useEffect(() => onStudioCommand((command) => command === "context" && setOpen(true)), []);
-  const close = () => setOpen(false);
+  useEffect(() => {
+    setDetail(null);
+    setDetailError(null);
+    setDetailsOpen(false);
+  }, [taskId]);
+  useEffect(() => {
+    if (!detailsOpen || taskId === undefined || detail !== null || detailError !== null) return undefined;
+    let alive = true;
+    const drive: TspDrive = { kind: "context" };
+    beginTspDrive(taskId, drive);
+    setDetailLoading(true);
+    window.studio
+      .readTspContextDetail(taskId)
+      .then(
+        (next) => {
+          if (!alive) return;
+          if (next === null) setDetailError(t("composer.context.unavailable"));
+          else setDetail(next);
+          setDetailLoading(false);
+        },
+        (error: unknown) => {
+          if (!alive) return;
+          setDetailError(t("composer.context.unavailable"));
+          setDetailLoading(false);
+          reportErrorNow(error);
+        },
+      )
+      .finally(async () => {
+        await endTspDrive(taskId, drive);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [detail, detailError, detailsOpen, t, taskId]);
+  const close = () => {
+    setOpen(false);
+    setDetailsOpen(false);
+  };
   const label = t("composer.context", { p: formatPercent(context.percent) });
   const expanded = task !== undefined && hasModelUsage(usage);
   // omp 的自动压缩触发点（输入框卡片的 meter 里读到的生效值）；圆环上画一道刻度。
   const autoAt = task?.contextCompaction?.autoAtPercent ?? null;
+  const toggleDetails = () =>
+    setDetailsOpen((current) => {
+      if (!current) setDetailError(null);
+      return !current;
+    });
   return (
     <div className="ui-popover-anchor usage-context-anchor">
       <button
@@ -76,17 +127,39 @@ function ContextButton({
       <Popover
         open={open}
         onClose={close}
-        width={expanded ? contextWidth + usageWidth : contextWidth}
+        width={contextWidth + (detailsOpen && taskId !== undefined ? detailWidth : 0)}
         align="end"
         label={label}
       >
-        <div className="ctx-pop" data-expanded={expanded || undefined}>
-          {expanded && task !== undefined && (
-            <div className="ctx-pop-aside" data-testid="session-usage">
-              <ModelBreakdown task={task} load={usage} />
-            </div>
+        <div className="ctx-pop" data-detail={detailsOpen || undefined}>
+          {detailsOpen && taskId !== undefined && (
+            <ContextDetails
+              detail={detail}
+              loading={detailLoading}
+              error={detailError}
+              onClose={() => setDetailsOpen(false)}
+            />
           )}
-          <div className="ctx-pop-main">{children}</div>
+          <div className="ctx-pop-main">
+            {expanded && task !== undefined && (
+              <div className="ctx-pop-usage" data-testid="session-usage">
+                <ModelBreakdown task={task} load={usage} />
+              </div>
+            )}
+            {taskId !== undefined && (
+              <button
+                type="button"
+                className="ctx-detail-open"
+                data-testid="context-details-toggle"
+                aria-expanded={detailsOpen}
+                onClick={toggleDetails}
+              >
+                {detailsOpen ? <ChevronRight size={14} /> : <ChevronLeft size={14} />}
+                <span>{detailsOpen ? t("composer.context.detailsClose") : t("composer.context.detailsOpen")}</span>
+              </button>
+            )}
+            {children}
+          </div>
         </div>
       </Popover>
     </div>

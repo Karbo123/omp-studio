@@ -20,6 +20,7 @@ import { reportErrorNow } from "../../ui/errors.ts";
 import { beginTspDrive, endTspDrive, isTspDriving, type TspDrive } from "../tsp/tsp-store.ts";
 import { ContextCompact } from "./ContextCompact.tsx";
 import { draftContextRows } from "./context-rows.ts";
+import { groupContextRows } from "./context-groups.ts";
 import { formatCount, formatPercent } from "./usage-format.ts";
 
 type ContextUsage = NonNullable<TaskState["contextUsage"]>;
@@ -74,6 +75,8 @@ const KNOWN_PARTS = [
   "systemContext",
   "skills",
   "messages",
+  "memoryFiles",
+  "customAgents",
   "builtInTools",
   "customTools",
   "userMessages",
@@ -86,6 +89,11 @@ const KNOWN_PARTS = [
 ] as const;
 type KnownPart = (typeof KNOWN_PARTS)[number];
 const isKnownPart = (key: string): key is KnownPart => (KNOWN_PARTS as readonly string[]).includes(key);
+
+/** 六类视图和明细共用的名称：已知类别走 i18n，omp 新加的类别原样显示。 */
+export function contextPartLabel(t: ReturnType<typeof useT>, row: ContextReportRow): string {
+  return isKnownPart(row.key) ? t(`composer.context.${row.key}`) : row.label;
+}
 
 interface BreakdownProps {
   used: number;
@@ -101,7 +109,6 @@ interface BreakdownProps {
 function Breakdown({ used, window, percent, rows, note, footer }: BreakdownProps) {
   const t = useT();
   const share = (tokens: number) => (window > 0 ? (tokens / window) * 100 : 0);
-  const label = (row: ContextReportRow) => (isKnownPart(row.key) ? t(`composer.context.${row.key}`) : row.label);
   return (
     <div className="ctx" data-testid="context-breakdown">
       <div className="ctx-head">
@@ -133,7 +140,7 @@ function Breakdown({ used, window, percent, rows, note, footer }: BreakdownProps
               <div key={row.key} className="ctx-row" data-testid="context-row" data-part={row.key}>
                 <dt>
                   <span className="ctx-swatch" data-part={row.key} aria-hidden="true" />
-                  {label(row)}
+                  {contextPartLabel(t, row)}
                 </dt>
                 <dd className="ctx-num">{formatCount(row.tokens)}</dd>
                 <dd className="ctx-num ctx-share">{formatPercent(share(row.tokens))}%</dd>
@@ -211,7 +218,7 @@ export function TaskContextBreakdown({
       used={report.used}
       window={total}
       percent={total > 0 ? (report.used / total) * 100 : 0}
-      rows={report.rows}
+      rows={groupContextRows(report.rows)}
       footer={footer}
     />
   );
@@ -229,5 +236,7 @@ export function DraftContextBreakdown({
 }) {
   const settings = useCompaction(projectId);
   const trigger = settings !== null && modelKey !== null ? compactionTrigger(settings, modelKey, window).tokens : null;
-  return <Breakdown used={0} window={window} percent={0} rows={draftContextRows(window, trigger)} />;
+  return (
+    <Breakdown used={0} window={window} percent={0} rows={groupContextRows(draftContextRows(window, trigger), false)} />
+  );
 }

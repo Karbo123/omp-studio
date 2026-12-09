@@ -418,30 +418,161 @@ button.usage-context:hover,
   font-family: var(--font-sans);
   font-size: var(--fs-base);
   line-height: var(--lh-base);
+  scrollbar-gutter: stable;
 }
-/* 上下文浮层有会话用量时：左边用量明细、右边上下文构成，中间一条竖线。
- * 构成那一栏不动：浮层加宽的 300px（UsageMeter.tsx 的 usageWidth）正好是用量栏连同外边距占的宽度，构成栏宽度和单栏时相同；
- * 浮层从圆环往上长：用量栏更高时构成栏贴底（浮层到了 60vh 开始滚动时也粘在可见区域底部），留在原来的位置。 */
+/* 上下文浮层：右边一栏是构成（模型用量在构成上方），点「查看内容」向左展开详情。
+ * 两栏各自滚动，浮层高度仍由 .ui-popover 的 60vh / --fit-room 限制。 */
 .ctx-pop {
   display: flex;
   align-items: stretch;
   min-width: 0;
 }
 .ctx-pop-main {
-  position: sticky;
-  bottom: 0;
   display: flex;
-  flex: 1 1 0;
+  flex: 1 1 360px;
   flex-direction: column;
-  align-self: flex-end;
   min-width: 0;
+  max-height: min(60vh, var(--fit-room, 60vh));
+  overflow-y: auto;
+  scrollbar-gutter: stable;
 }
-.ctx-pop-aside {
-  flex: 0 1 calc(300px - var(--space-3));
+.ctx-pop-usage {
+  border-bottom: 1px solid var(--border-subtle);
+}
+.ctx-detail-open {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  width: 100%;
+  padding: var(--space-2);
+  font: inherit;
+  font-size: var(--fs-xs);
+  color: var(--text-2);
+  text-align: left;
+  cursor: pointer;
+  background: transparent;
+  border: 0;
+  border-bottom: 1px solid var(--border-subtle);
+}
+.ctx-detail-open:hover {
+  color: var(--text);
+  background: var(--bg-hover);
+}
+.ctx-detail {
+  display: flex;
+  flex: 1 1 380px;
+  flex-direction: column;
+  gap: var(--space-2);
   min-width: 0;
-  padding-right: var(--space-3);
-  margin-right: var(--space-3);
+  max-height: min(60vh, var(--fit-room, 60vh));
+  padding: var(--space-2);
+  overflow-y: auto;
+  scrollbar-gutter: stable;
   border-right: 1px solid var(--border-subtle);
+}
+.ctx-detail-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+.ctx-detail-head strong {
+  font-size: var(--fs-sm);
+  font-weight: var(--fw-strong);
+  color: var(--text);
+}
+.ctx-detail-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+/* 六类的颜色：同一套主题图表色（--chart-1..6），亮度由主题保证；未知类别沿用强调色。 */
+.ctx-detail-cat {
+  --ctx-color: var(--accent);
+  display: flex;
+  flex-direction: column;
+  border-radius: var(--radius-sm);
+}
+.ctx-detail-cat[data-group="systemPrompt"] {
+  --ctx-color: var(--chart-1);
+}
+.ctx-detail-cat[data-group="systemTools"] {
+  --ctx-color: var(--chart-2);
+}
+.ctx-detail-cat[data-group="memoryFiles"] {
+  --ctx-color: var(--chart-3);
+}
+.ctx-detail-cat[data-group="skills"] {
+  --ctx-color: var(--chart-4);
+}
+.ctx-detail-cat[data-group="messages"] {
+  --ctx-color: var(--chart-5);
+}
+.ctx-detail-cat[data-group="customAgents"] {
+  --ctx-color: var(--chart-6);
+}
+.ctx-detail-toggle {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  width: 100%;
+  padding: var(--space-1-5) var(--space-2);
+  font: inherit;
+  font-size: var(--fs-xs);
+  color: var(--text-2);
+  text-align: left;
+  cursor: pointer;
+  background: transparent;
+  border: 0;
+  border-radius: var(--radius-sm);
+}
+.ctx-detail-toggle:hover,
+.ctx-detail-toggle[aria-expanded="true"] {
+  color: var(--text);
+  background: var(--bg-hover);
+}
+.ctx-detail-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ctx-detail-tokens {
+  flex: none;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-3);
+}
+.ctx-detail-body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-1) var(--space-2) var(--space-2) calc(var(--space-2) + 18px);
+}
+.ctx-detail-entry {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+.ctx-detail-entry-label {
+  font-size: var(--fs-xs);
+  font-weight: var(--fw-medium);
+  color: var(--ctx-color);
+}
+.ctx-detail-entry pre {
+  max-height: 220px;
+  padding: var(--space-2);
+  margin: 0;
+  overflow: auto;
+  font-family: var(--font-mono);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
+  color: var(--text-2);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  background: var(--bg-raised);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
 }
 /* 已用是紫色（--accent）；快满了变成琥珀色（data-high）。
    72px 长、8px 高的小圆角矩形（--radius-xs，不是圆头胶囊），已用紫色；自动压缩触发点之后到末尾是一段斜条纹
@@ -514,51 +645,35 @@ button.usage-context:hover,
   flex: 0 1 0;
   min-width: 2px;
 }
-/* omp 的类别：同一个强调色由浅到深（系统一侧浅、消息一侧深），消息最深；omp 新加、界面还不认识的类别用中间色。
- * 和浮层底色（--bg-overlay）混，最浅一档也有 35%：和 --border-subtle 混时浅色主题里头两档几乎是白的、暗色里分不开（2026-10-29 审计） */
+/* 六类上下文用主题的图表色：同一套色板亮度接近、只有色相不同；未知类别（omp 未来新增）沿用强调色。
+ * 和详情面板的 --ctx-color 是同一套 key（context-groups.ts），横条、图例、详情三处颜色一致。 */
 .ctx-seg,
 .ctx-swatch {
   background: color-mix(in srgb, var(--accent) 60%, var(--bg-overlay));
 }
 .ctx-seg[data-part="systemPrompt"],
 .ctx-swatch[data-part="systemPrompt"] {
-  background: color-mix(in srgb, var(--accent) 35%, var(--bg-overlay));
+  background: var(--chart-1);
 }
 .ctx-seg[data-part="systemTools"],
-.ctx-swatch[data-part="systemTools"],
-.ctx-seg[data-part="builtInTools"],
-.ctx-swatch[data-part="builtInTools"] {
-  background: color-mix(in srgb, var(--accent) 50%, var(--bg-overlay));
+.ctx-swatch[data-part="systemTools"] {
+  background: var(--chart-2);
 }
-.ctx-seg[data-part="systemContext"],
-.ctx-swatch[data-part="systemContext"] {
-  background: color-mix(in srgb, var(--accent) 65%, var(--bg-overlay));
+.ctx-seg[data-part="memoryFiles"],
+.ctx-swatch[data-part="memoryFiles"] {
+  background: var(--chart-3);
 }
 .ctx-seg[data-part="skills"],
 .ctx-swatch[data-part="skills"] {
-  background: color-mix(in srgb, var(--accent) 80%, var(--bg-overlay));
+  background: var(--chart-4);
 }
 .ctx-seg[data-part="messages"],
-.ctx-swatch[data-part="messages"],
-.ctx-seg[data-part="assistantMessages"],
-.ctx-swatch[data-part="assistantMessages"] {
-  background: var(--accent);
+.ctx-swatch[data-part="messages"] {
+  background: var(--chart-5);
 }
-.ctx-seg[data-part="userMessages"],
-.ctx-swatch[data-part="userMessages"] {
-  background: color-mix(in srgb, var(--accent) 72%, var(--bg-overlay));
-}
-.ctx-seg[data-part="assistantThinking"],
-.ctx-swatch[data-part="assistantThinking"] {
-  background: color-mix(in srgb, var(--accent) 88%, var(--bg-overlay));
-}
-.ctx-seg[data-part="toolCalls"],
-.ctx-swatch[data-part="toolCalls"] {
-  background: color-mix(in srgb, var(--accent) 88%, var(--text));
-}
-.ctx-seg[data-part="toolOutput"],
-.ctx-swatch[data-part="toolOutput"] {
-  background: color-mix(in srgb, var(--accent) 72%, var(--text));
+.ctx-seg[data-part="customAgents"],
+.ctx-swatch[data-part="customAgents"] {
+  background: var(--chart-6);
 }
 /* 剩余空间 = 轨道色（最轻的一档，不压过已用的各段）；图例方块再描一圈 --border，暗色里也看得见 */
 .ctx-seg[data-part="free"],

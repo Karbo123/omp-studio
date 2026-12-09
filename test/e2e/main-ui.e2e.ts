@@ -426,19 +426,55 @@ test("空状态、对话里的用量", async () => {
         ["free", "Free space", 160635],
         ["buffer", "Autocompact buffer", 30000],
       ] as const;
-      ipcMain.removeHandler("studio:readTspContext");
-      ipcMain.handle("studio:readTspContext", () => ({
+      const report = {
         rows: rows.map(([key, label, tokens]) => ({ key, label, tokens })),
         used: 9365,
         window: 200000,
+      };
+      ipcMain.removeHandler("studio:readTspContext");
+      ipcMain.handle("studio:readTspContext", () => report);
+      ipcMain.removeHandler("studio:readTspContextDetail");
+      ipcMain.handle("studio:readTspContextDetail", () => ({
+        report,
+        categories: [
+          {
+            key: "systemPrompt",
+            label: "System prompt",
+            tokens: 2958,
+            entries: [{ label: "System Block 1", text: "You are a helpful assistant." }],
+          },
+          {
+            key: "systemTools",
+            label: "System tools",
+            tokens: 4543,
+            entries: [{ label: "Tool schemas", text: "read, bash, edit" }],
+          },
+          { key: "skills", label: "Skills", tokens: 549, entries: [{ label: "Skill", text: "workflow-authoring" }] },
+          { key: "messages", label: "Messages", tokens: 1200, entries: [{ label: "User", text: "hello" }] },
+        ],
       }));
     });
     await page.getByTestId("context-meter").click();
     const breakdown = page.getByTestId("context-breakdown");
     await expect(breakdown).toBeVisible();
-    await expect(breakdown.getByTestId("context-row")).toHaveCount(7);
+    await expect(breakdown.getByTestId("context-row")).toHaveCount(8);
     await expect(breakdown.locator(".ctx-note")).toHaveCount(0);
     const single = await breakdown.boundingBox();
+
+    // 查看内容：左侧展开详情，默认全部收起；点一类才显示该类条目。六类固定显示，free / buffer 不列。
+    await page.getByTestId("context-details-toggle").click();
+    const details = page.getByTestId("context-details");
+    await expect(details).toBeVisible();
+    await expect(details.getByTestId("context-detail-category")).toHaveCount(6);
+    await expect(details.getByTestId("context-detail-entry")).toHaveCount(0);
+    const detailsBox = await details.boundingBox();
+    if (single === null || detailsBox === null) throw new Error("context popover boxes missing");
+    expect(detailsBox.x + detailsBox.width).toBeLessThanOrEqual(single.x + 1);
+    await details.locator('[data-group="systemPrompt"] [data-testid="context-detail-category"]').click();
+    await expect(details.getByTestId("context-detail-entry")).toContainText("System Block 1");
+    await expect(details.getByTestId("context-detail-entry")).toContainText("You are a helpful assistant.");
+    await details.getByTestId("context-details-close").click();
+    await expect(details).toHaveCount(0);
     await expect(page.getByRole("button", { name: /压缩 context|Compact context/i })).toHaveCount(0);
 
     // 这个任务的会话文件里还没有回复（假 omp 不写会话文件）：浮层是单栏，没有空的左栏。
@@ -471,10 +507,14 @@ test("空状态、对话里的用量", async () => {
     await page.getByTestId("context-meter").click();
     await expect(page.getByTestId("session-usage")).toBeVisible();
     await expect(page.getByTestId("model-usage")).toHaveCount(3);
+    const usageBox = await page.getByTestId("session-usage").boundingBox();
+    const breakdownBox = await breakdown.boundingBox();
+    if (usageBox === null || breakdownBox === null) throw new Error("context usage boxes missing");
+    expect(usageBox.y + usageBox.height).toBeLessThanOrEqual(breakdownBox.y + 1);
     // 每个模型一格缓存命中率：缓存读取 ÷ (输入 + 缓存读取 + 缓存写入) = (T/4) ÷ (T/2 + T/4) = 33%。
     await expect(page.getByTestId("model-usage-cache-hit")).toHaveText(["33%", "33%", "33%"]);
     await expect(page.getByTestId("model-usage").first()).toContainText(/缓存命中率|Cache hit rate/);
-    expect(await breakdown.boundingBox()).toEqual(single);
+    expect(breakdownBox.width).toBe(single.width);
     await page.keyboard.press("Escape");
     await expect(breakdown).toHaveCount(0);
     // 点费用：居中的对话框（不是贴着按钮的浮层），标题"用量与额度"，没有页签：订阅额度和每日用量热力图在同一页，

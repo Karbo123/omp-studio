@@ -25,6 +25,7 @@ import type {
   TaskThinkingLevel,
   TspBatch,
   TspSessionExtras,
+  ContextDetail,
   ContextReport,
   TspSubagentRecord,
   TspSnapshot,
@@ -450,6 +451,10 @@ export class TaskPool {
   /** omp 现算的上下文构成（TspRunner.readContext）；读不到为 null。 */
   readTspContext(id: TaskId): Promise<ContextReport | null> {
     return this.#runner(id).readContext();
+  }
+
+  readTspContextDetail(id: TaskId): Promise<ContextDetail | null> {
+    return this.#runner(id).readContextDetail();
   }
 
   sendTspEvent(id: TaskId, event: TspEvent): void {

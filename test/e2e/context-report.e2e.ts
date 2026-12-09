@@ -59,11 +59,12 @@ test("上下文构成：数字来自 omp 的 /context，omp 的弹窗不出现�
     const row = (part: string) => breakdown.locator(`[data-testid="context-row"][data-part="${part}"]`);
     // omp 的类别和顺序、精确值换算出的缩写和百分比（窗口 200K）；已用 8.2K 不含剩余空间和预留。
     const expected: [string, string][] = [
-      ["systemPrompt", "System prompt3K1.5%"],
-      ["systemTools", "System tools4.5K2.3%"],
-      ["systemContext", "System context1150.1%"],
-      ["skills", "Skills5490.3%"],
+      ["systemPrompt", "系统提示词3.1K1.5%"],
+      ["systemTools", "系统工具4.5K2.3%"],
+      ["memoryFiles", "记忆文件00%"],
+      ["skills", "技能5490.3%"],
       ["messages", "消息00%"],
+      ["customAgents", "自定义 agents00%"],
       ["free", "剩余空间161.8K81%"],
       ["buffer", "自动压缩预留30K15%"],
     ];
@@ -87,7 +88,7 @@ test("上下文构成：数字来自 omp 的 /context，omp 的弹窗不出现�
 
     // 再打开：上次的数字立刻在（没有"正在计算"），同时又请 omp 读了一次（第二个报告有它自己的 Close）。
     await meter.click();
-    await expect(row("systemTools")).toHaveText("System tools4.5K2.3%");
+    await expect(row("systemTools")).toHaveText("系统工具4.5K2.3%");
     await expect
       .poll(async () => (await received(log)).slice(2))
       .toEqual([

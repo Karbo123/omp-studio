@@ -80,6 +80,7 @@ export const taskHandlers: HandlerGroup<
   | "getTspSessionExtras"
   | "getTspFigureSources"
   | "readTspContext"
+  | "readTspContextDetail"
   | "sendTspEvent"
   | "sendTspKeys"
   | "resizeTsp"
@@ -224,6 +225,7 @@ export const taskHandlers: HandlerGroup<
       parseString(signature, "signature", limits.figureSignatureMaxChars, { allowEmpty: true }),
     ),
   readTspContext: async (taskId) => (await getTaskPool()).readTspContext(parseTaskId(taskId)),
+  readTspContextDetail: async (taskId) => (await getTaskPool()).readTspContextDetail(parseTaskId(taskId)),
 
   sendTspEvent: async (taskId, event) => {
     const id = parseTaskId(taskId);

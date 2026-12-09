@@ -786,6 +786,29 @@ export interface ContextReport {
   window: number | null;
 }
 
+/** /context 详情里的一条：omp 在分类视图里给的头（名称 / token）和正文预览。 */
+export interface ContextDetailEntry {
+  label: string;
+  text: string;
+  /** omp 的分类预览被终端高度截断（后面还有 "View Content"）。 */
+  truncated?: boolean;
+}
+
+/** /context 详情里的一个细类；key 与 ContextReportRow.key 同一套。 */
+export interface ContextDetailCategory {
+  key: string;
+  label: string;
+  tokens: number;
+  entries: ContextDetailEntry[];
+}
+
+/** /context 的展开详情（点「查看内容」时现读；分类在渲染进程合成六类）。 */
+export interface ContextDetail {
+  /** 同一时刻的概览，详情面板据此列分类和 token。 */
+  report: ContextReport;
+  categories: ContextDetailCategory[];
+}
+
 /** 一轮的用量脚注数据（从 omp 会话文件算：一个用户消息到它的最终回复）。 */
 export interface TspTurnFooter {
   /** 用户消息到最终回复完成的毫秒数；会话文件里没有时间戳时为 null。 */
@@ -1315,6 +1338,11 @@ export interface StudioInvokeApi {
    * 没有 omp 进程、输入框被提问 / 审批 / 全屏面板占着时为 null。
    */
   readTspContext(taskId: TaskId): Promise<ContextReport | null>;
+  /**
+   * omp /context 的分类详情：打开报告后逐个分类读 omp 的条目预览，再关掉。
+   * 读不到（没有进程、输入框被占、omp 没有分类）为 null。
+   */
+  readTspContextDetail(taskId: TaskId): Promise<ContextDetail | null>;
   /** 把一个终端 → 程序事件（action / select / activate / toggle / change / edit / undo / send / focus）发给 omp。 */
   sendTspEvent(taskId: TaskId, event: TspEvent): Promise<void>;
   /** 按键字节（xterm 序列）原样写进伪终端。 */
@@ -1985,6 +2013,7 @@ export const invokeNames = {
   getTspSessionExtras: true,
   getTspFigureSources: true,
   readTspContext: true,
+  readTspContextDetail: true,
   sendTspEvent: true,
   sendTspKeys: true,
   resizeTsp: true,
