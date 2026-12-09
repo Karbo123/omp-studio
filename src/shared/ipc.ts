@@ -630,6 +630,72 @@ export interface BranchTaskResult {
   summarized?: boolean;
 }
 
+// ───────── 项目会话图（Chat Graph） ─────────
+
+/**
+ * 项目里的一条会话。节点只画用户消息轮次；跨会话分叉靠会话头的 `parentSession`（整会话分叉是父会话 id，从某条消息回溯出的
+ * 新文件是父会话文件路径）连到父会话的某个用户节点。
+ */
+export interface ProjectChatGraphSession {
+  /** 会话文件头里的 id。 */
+  id: string;
+  /** 挂在未归档任务上时是那个任务；纯历史会话为 null。 */
+  taskId: TaskId | null;
+  title: string | null;
+  file: string;
+  cwd: string;
+  modifiedAt: number;
+  /** 会话创建时间（文件名里的时间戳）；认不出为 null。 */
+  startedAt: number | null;
+  /** 解析后的父会话 id（`parentSession` 是 id 或文件路径，找不到为 null）。 */
+  parentId: string | null;
+  lastTurn: "completed" | "error" | "aborted" | "interrupted" | "pending" | null;
+}
+
+/** 一条用户消息 = 图上的一轮（包含它后面全部工具调用和 AI 回答，直到下一条用户消息之前）。 */
+export interface ProjectChatGraphNode {
+  /** `${sessionId}:${entryId}`；同一份会话被复制出的分叉里条目 id 相同，靠会话 id 区分。 */
+  nodeKey: string;
+  sessionId: string;
+  taskId: TaskId | null;
+  entryId: string;
+  /** 这条用户消息在会话文件里的时间戳（毫秒）；没有为 null。 */
+  timestamp: number | null;
+  /** 用户消息第一行（最多 200 字符），做摘要和悬停提示。 */
+  text: string;
+  label: string | null;
+  /** 同会话里最近的上一条用户消息；会话第一条为 null。 */
+  parentEntryId: string | null;
+  /** 跨会话分叉时父会话里的用户节点 entryId；不是跨会话分叉为 null。 */
+  crossSessionFrom: string | null;
+  /** 在当前分支上（从根到叶子的路径上）。 */
+  onCurrentBranch: boolean;
+  /** 当前分支上最后一个用户节点。 */
+  current: boolean;
+  lastTurn: "completed" | "error" | "aborted" | "interrupted" | "pending" | null;
+}
+
+/** 图上的一条边。`crossSession` 为真的边从父会话的分叉点指向子会话的第一轮。 */
+export interface ProjectChatGraphEdge {
+  /** 起点 nodeKey。 */
+  source: string;
+  /** 终点 nodeKey。 */
+  target: string;
+  crossSession: boolean;
+}
+
+export interface ProjectChatGraphView {
+  /** 这张图是哪个文件夹的（项目目录原样）。 */
+  cwd: string;
+  sessions: ProjectChatGraphSession[];
+  nodes: ProjectChatGraphNode[];
+  edges: ProjectChatGraphEdge[];
+  /** 读不了 / 坏掉的会话文件数；不算失败，其余会话照常画。 */
+  skippedSessions: number;
+  /** 当前选中任务所在会话：布局把它放在 lane 0（没有选中任务时为 null / 缺省）。 */
+  currentSessionId?: string | null;
+}
+
 // ───────── 等你确认的门 ─────────
 
 /**
@@ -1444,6 +1510,16 @@ export interface StudioInvokeApi {
    */
   forkTask(taskId: TaskId, entryId: string | null, mode: ForkMode): Promise<ForkResult>;
   /**
+   * 项目会话图（Chat Graph）：这个文件夹下全部未归档会话的用户消息轮次，跨会话分叉按会话头的 `parentSession` 连起来。
+   * 只读 omp 的会话目录；单个文件坏掉时跳过并计入 `skippedSessions`，不阻塞整张图。
+   */
+  getProjectChatGraph(projectCwd: string): Promise<ProjectChatGraphView>;
+  /**
+   * 从一条纯历史会话（还没挂在任务上）分叉：先把会话恢复成一个任务，再用 `forkTask` 分叉；新会话头自动写入 `parentSession`。
+   * `entryId` 是图上的用户节点，null 表示当前分支最后一条用户消息；`mode` 同 forkTask。
+   */
+  forkSession(sessionId: string, entryId: string | null, mode: ForkMode): Promise<ForkResult>;
+  /**
    * 就地回到树里的一个用户消息节点：驱动 omp 自己的 `/tree`（同一个会话文件里移动叶子，不新建文件，原来的分支留在文件里），节点树由 omp 自己重画；
    * 返回那条消息的文字。只在任务空闲时可用。`summarize` 为真时让 omp 给被放弃的分支写摘要（调一次模型，写进会话文件一个 branch_summary 条目）。
    */
@@ -1969,6 +2045,8 @@ export const invokeNames = {
   workflowsAvailable: true,
   getWorkflowWebConsole: true,
   forkTask: true,
+  getProjectChatGraph: true,
+  forkSession: true,
   branchTask: true,
   labelTreeEntry: true,
   openTerminal: true,

@@ -5,7 +5,8 @@
 import { useRef } from "react";
 import type { Project, TaskId } from "../../../../shared/ipc.ts";
 import { dotKind, visibleItems, type SidebarFolder } from "../../../../shared/ui/sidebar-model.ts";
-import { Dots, Plus } from "../../icons.tsx";
+import { Branch, Dots, Plus } from "../../icons.tsx";
+import { openChatGraph } from "../chat-graph/chat-graph-store.ts";
 import { IconButton } from "../../ui/controls.tsx";
 import { anchorBelow, type MenuAnchor } from "../../ui/Menu.tsx";
 import { Reveal } from "../../ui/Reveal.tsx";
@@ -177,6 +178,18 @@ export function FolderGroup(props: FolderGroupProps) {
             <Dots />
           </IconButton>
         )}
+        <IconButton
+          className="sb-group-action sb-group-graph"
+          testId="sidebar-project-graph"
+          tabIndex={-1}
+          label={t("sidebar.chatGraph")}
+          onClick={(event) => {
+            event.stopPropagation();
+            openChatGraph(folder.cwd, folder.label);
+          }}
+        >
+          <Branch />
+        </IconButton>
       </div>
       <Reveal open={open}>
         <div className="sb-group-body" ref={body}>

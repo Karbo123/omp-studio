@@ -5,7 +5,7 @@ import { reportError } from "../../ui/errors.ts";
 import { publishVisibleTaskIds } from "./visible-order-store.ts";
 import { onStudioCommand } from "../palette/studio-command.ts";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { ProjectId, TaskId, TaskState } from "../../../../shared/ipc.ts";
+import type { ProjectId, SessionSummary, TaskId, TaskState } from "../../../../shared/ipc.ts";
 import { defaultSidebarFilesShare, setFolderOrder, setHistoryOrder, useShellValue } from "../../app/shell-store.ts";
 import { useLocale, useT } from "../../i18n/use-t.ts";
 import { shortcutLabel } from "../../app/platform-keys.ts";
@@ -22,6 +22,7 @@ import { Close } from "../../icons.tsx";
 import { Button, IconButton, TextField } from "../../ui/controls.tsx";
 import { OverlayScrollbar } from "../../ui/OverlayScrollbar.tsx";
 import { useInstallUpdate } from "../settings/use-install-update.tsx";
+import { openChatGraph } from "../chat-graph/chat-graph-store.ts";
 import { archiveWithUndo, useHiddenTasks } from "./archive-store.ts";
 import { FolderPlusIcon, GearIcon, PlusIcon, SearchIcon } from "./icons.tsx";
 import { HistoryHead, HistorySection } from "./HistorySection.tsx";
@@ -197,6 +198,27 @@ export function Sidebar() {
       : (projectLabels(projectsState.list).get(projectId) ?? "");
   };
 
+  /** 任务行 / 任务菜单的 Chat Graph：优先项目路径；项目被移出列表时用任务自己的 cwd 兜底。 */
+  const openTaskGraph = (task: TaskState) => {
+    const project = projectsState.list.find((candidate) => candidate.id === task.projectId);
+    const cwd = project?.path ?? task.cwd;
+    if (cwd === "") return;
+    openChatGraph(cwd, project === undefined ? task.title : labelOf(project.id) || project.name, { taskId: task.id });
+  };
+
+  /** 历史会话行的 Chat Graph：同一条会话行也属于某个项目，用项目的图并让这条会话占 lane 0。 */
+  const openSessionGraph = (session: SessionSummary) => {
+    const project =
+      session.projectId === null
+        ? undefined
+        : projectsState.list.find((candidate) => candidate.id === session.projectId);
+    const cwd = project?.path ?? session.cwd;
+    if (cwd === "") return;
+    openChatGraph(cwd, project === undefined ? (session.title ?? session.cwd) : labelOf(project.id) || project.name, {
+      sessionId: session.id,
+    });
+  };
+
   // 搜索时忽略折叠，匹配的行都要看得见；否则用户点过的优先，没点过的看有没有选中/在跑/等你确认的任务。
   const isOpen = useCallback(
     (folder: SidebarFolder) => searching || (openOverride[folder.key] ?? defaultOpen(folder, selectedTaskId)),
@@ -226,11 +248,12 @@ export function Sidebar() {
     t,
     selectedTaskId,
     onRename: (task) => setRenamingId(task.id),
+    onOpenChatGraph: openTaskGraph,
   });
 
   // 行的回调：一份稳定的对象（只在语言变了时换新），回调里读最新的选中任务和菜单，任务行的 memo 才有用。
-  const latest = useRef({ selectedTaskId, openTaskMenu, openSessionMenu });
-  latest.current = { selectedTaskId, openTaskMenu, openSessionMenu };
+  const latest = useRef({ selectedTaskId, openTaskMenu, openSessionMenu, openTaskGraph, openSessionGraph });
+  latest.current = { selectedTaskId, openTaskMenu, openSessionMenu, openTaskGraph, openSessionGraph };
   const rows = useMemo<RowHandlers>(
     () => ({
       t,
@@ -250,6 +273,8 @@ export function Sidebar() {
           return next;
         }),
       onOpenMenu: (task, anchor) => latest.current.openTaskMenu(task, anchor),
+      onOpenChatGraph: (task) => latest.current.openTaskGraph(task),
+      onOpenChatGraphSession: (session) => latest.current.openSessionGraph(session),
       onOpenSessionMenu: (session, anchor) => latest.current.openSessionMenu(session, anchor),
       onStartRename: (task) => setRenamingId(task.id),
       onCommitRename: (task, title) => {
@@ -260,7 +285,7 @@ export function Sidebar() {
       },
       onArchive: (task) => archiveWithUndo(task.id, latest.current.selectedTaskId, t),
     }),
-    [t, locale],
+    [t, locale, latest],
   );
 
   // roving tabindex：整个列表一个停靠点，记住的那个已不存在时回到选中的任务，再不行是第一项。

@@ -14,6 +14,8 @@ How to write it:
 
 - The workflow panel's graph switches between vertical and horizontal layouts, and a Web console button next to the timing stats opens the plugin's console.
 - File paths in conversations copy on click, open with Ctrl (⌘ on mac) + click, and offer Studio or the system default app on right-click; a full file path now wins over its parent folder.
+- The session tree has a new Branches view: one node per user message (the circle is the turn number), forks drawn as one row per branch, collapsible and expandable; clicking a node does what clicking the row does (go back to before that message), and right-click forks, labels, goes back or copies the entry id.
+- A project-level Chat Graph opens from any project folder, task or history session row: sessions in the same folder share one cross-session fork graph, and a right-click can fork after any answer.
 
 ### Fixed
 

@@ -262,8 +262,9 @@
   gap: var(--space-1);
   min-width: 0;
   height: 100%;
-  /* 右侧常驻一个 ＋（在此项目新建任务），＋ 左边一格是行数或 ⋯；名称始终让出这两格，展开/折叠时名称不跳 */
-  padding: 0 calc(2 * var(--control-h-sm) + var(--space-1)) 0 var(--space-2);
+  /* 右侧常驻一个 ＋（在此项目新建任务）；＋ 左边依次是 Chat Graph 和 ⋯（项目菜单），行数在折叠时占 ＋ 的位置。
+     名称始终让出这三格，展开/折叠时名称不跳 */
+  padding: 0 calc(3 * var(--control-h-sm) + var(--space-1)) 0 var(--space-2);
   border-radius: var(--radius-sm);
   color: var(--text-2);
   font-weight: var(--fw-medium);
@@ -330,7 +331,14 @@
   color: var(--text);
 }
 .sb-group-more {
+  right: calc(2 * var(--control-h-sm) + var(--space-1));
+}
+.sb-group-head .sb-group-graph {
   right: calc(var(--control-h-sm) + var(--space-0-5));
+  color: var(--text-3);
+}
+.sb-group-head .sb-group-graph:hover {
+  color: var(--text);
 }
 .sb-group-count,
 .sb-group-head .sb-group-more {
@@ -356,10 +364,12 @@
    （2026-11-15 所有者定）。看的是键盘焦点（:focus-visible），不是 :focus-within：点过 ＋ 或文件夹名后焦点留在头上，
    指针移开 ＋ 还挂着（2026-11-15 所有者截图：残留）。＋ 和 ⋯ 排在文件夹名按钮后面，用兄弟选择器（侧栏不用 :has）。 */
 .sb-group-head:not(:hover) .sb-group-new,
+.sb-group-head:not(:hover) .sb-group-graph,
 .sb-group-head:not(:hover) .sb-group-more[data-shown] {
   opacity: 0;
 }
 .sb-group-toggle:focus-visible ~ .sb-group-new,
+.sb-group-toggle:focus-visible ~ .sb-group-graph,
 .sb-group-toggle:focus-visible ~ .sb-group-more[data-shown] {
   opacity: 1;
 }
@@ -368,7 +378,8 @@
   opacity: 0;
   visibility: hidden;
 }
-.sb-group-head .sb-group-new {
+.sb-group-head .sb-group-new,
+.sb-group-head .sb-group-graph {
   transition: opacity var(--dur-fast) var(--ease-out);
 }
 .sb-group-empty {
@@ -522,6 +533,26 @@
   transition:
     opacity var(--dur-fast) var(--ease-out),
     visibility 0s;
+}
+/* 任务行的两个悬浮按钮：⋯ 在最右，Chat Graph 在它左边一格；时间一列让出两格，按钮不盖住标题。 */
+.sb-row[data-graph] .sb-row-tail {
+  min-width: calc(2 * var(--control-h-sm));
+}
+.sb-row-graph {
+  position: absolute;
+  right: calc(var(--control-h-sm) + var(--space-0-5));
+  opacity: 0;
+  transform: scale(var(--scale-pop));
+  transition:
+    opacity var(--dur-fast) var(--ease-out),
+    transform var(--dur-fast) var(--ease-out),
+    background-color var(--dur-instant) var(--ease-out),
+    color var(--dur-instant) var(--ease-out);
+}
+.sb-row:hover .sb-row-graph,
+.sb-row:focus-within .sb-row-graph {
+  opacity: 1;
+  transform: none;
 }
 .sb-row-more {
   position: absolute;

@@ -4,7 +4,9 @@ import path from "node:path";
 import { app, shell } from "electron";
 import type { HandlerGroup } from "../../shared/ipc.ts";
 import { readSessionHead, resolveAgentDir, SessionIndex } from "../history/session-index.ts";
+import { buildProjectChatGraph } from "../history/project-chat-graph.ts";
 import { buildSessionSummaries } from "../history/session-summaries.ts";
+import { readSessionEntries } from "../tsp/session-tree-file.ts";
 import { readSessionUsage } from "../tsp/session-files.ts";
 import { readSessionPins } from "../session-info/session-pins.ts";
 import { getTaskPool } from "../tasks/runtime.ts";
@@ -50,6 +52,8 @@ export const historyHandlers: HandlerGroup<
   | "getTaskSessionRef"
   | "getSessionModelUsage"
   | "listSlashCommands"
+  | "getProjectChatGraph"
+  | "forkSession"
 > = {
   async listSlashCommands(taskId) {
     const pool = await getTaskPool();
@@ -78,6 +82,35 @@ export const historyHandlers: HandlerGroup<
       title: session.title,
       modifiedAt: session.modifiedAt,
     });
+  },
+
+  async getProjectChatGraph(projectCwd) {
+    const cwd = parseString(projectCwd, "projectCwd", 4096);
+    const { sessions } = await index.scan();
+    const pool = await getTaskPool();
+    return buildProjectChatGraph(cwd, {
+      sessions,
+      links: pool.listSessionLinks(),
+      readEntries: readSessionEntries,
+    });
+  },
+
+  async forkSession(sessionId, entryId, mode) {
+    const id = parseString(sessionId, "sessionId", 200);
+    const entry = entryId === null ? null : parseString(entryId, "entryId", 200);
+    if (mode !== "before-user" && mode !== "after-answer") throw new Error(`unknown fork mode: ${String(mode)}`);
+    const session = await findLiveSession(id);
+    const pool = await getTaskPool();
+    // 历史会话还没挂在任务上：先恢复成一个任务（同一份会话文件），再走任务池的分叉逻辑（omp --fork + /tree）。
+    const project = await pool.ensureProject(session.cwd);
+    const task = await pool.resume({
+      sessionFile: session.file,
+      cwd: session.cwd,
+      projectId: project.id,
+      title: session.title,
+      modifiedAt: session.modifiedAt,
+    });
+    return pool.forkTask(task.id, entry, mode);
   },
 
   async ensureSessionProject(sessionId) {

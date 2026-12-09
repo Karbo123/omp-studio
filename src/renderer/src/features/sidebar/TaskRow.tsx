@@ -102,6 +102,10 @@ export interface RowHandlers {
   onToggleForks(key: string): void;
   /** 任务菜单：右键时锚点是指针位置，⋯ 时贴在按钮下面（anchorBelow）。 */
   onOpenMenu(task: TaskState, anchor: MenuAnchor): void;
+  /** 从任务行打开项目级 Chat Graph（这个任务所在会话占 lane 0）。 */
+  onOpenChatGraph(task: TaskState): void;
+  /** 从历史会话行打开项目级 Chat Graph（这条会话占 lane 0）。 */
+  onOpenChatGraphSession(session: SessionSummary): void;
   /** 历史会话行的右键菜单（归档）。 */
   onOpenSessionMenu(session: SessionSummary, anchor: MenuAnchor): void;
   onStartRename(task: TaskState): void;
@@ -206,6 +210,7 @@ export const TaskRow = memo(function TaskRow({
       className="sb-row"
       data-flip-key={task.id}
       data-menu=""
+      data-graph=""
       data-selected={selected}
       data-status={task.status}
       data-unread={dotKind(task) === "unread" || undefined}
@@ -257,6 +262,18 @@ export const TaskRow = memo(function TaskRow({
         <span className="sb-row-tail">{tail}</span>
       </button>
       <ForkToggle navId={taskNavId(task)} forks={forks} tabStop={tabStop} rows={rows} />
+      <IconButton
+        className="sb-row-graph"
+        label={t("sidebar.chatGraph")}
+        tabIndex={-1}
+        testId="task-chat-graph"
+        onClick={(event) => {
+          event.stopPropagation();
+          rows.onOpenChatGraph(task);
+        }}
+      >
+        <Branch size={14} />
+      </IconButton>
       <IconButton
         className="sb-row-more"
         label={t("task.more")}

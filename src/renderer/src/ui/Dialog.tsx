@@ -6,7 +6,7 @@
 // 关闭时焦点回到打开前的元素；点遮罩关闭。关闭时先放退出动画再卸载，放完调 onExited。
 // 焦点掉到 body 时（按下的按钮转成 loading 被禁用、获得焦点的元素被卸载），按键不再经过对话框：
 // 窗口捕获阶段兜底，Esc 照样关最上面的对话框，Tab 把焦点拉回对话框。
-import { useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { useT } from "../i18n/use-t.ts";
 import { Close } from "../icons.tsx";
@@ -46,6 +46,8 @@ export interface DialogProps {
   testId?: string | undefined;
   /** 外壳上追加的类名（只放尺寸 / 布局，不改控件样式）。 */
   className?: string | undefined;
+  /** 外壳上的内联样式 / CSS 变量（尺寸跟着宿主数据走时用；只放布局，不改控件样式）。 */
+  style?: CSSProperties | undefined;
   /** 标题行右侧、× 之前的图标按钮（如用量对话框的 ↻）。 */
   headAction?: ReactNode | undefined;
   /** 换掉标题行（标题只作读屏名，不显示 ×）：搜索框当顶栏的选择器类对话框用。 */
@@ -70,6 +72,7 @@ export function Dialog({
   onExited,
   testId,
   className,
+  style,
   headAction,
   head,
   lockHeight = false,
@@ -190,6 +193,7 @@ export function Dialog({
         aria-label={head === undefined ? undefined : title}
         aria-describedby={desc === undefined ? undefined : descId}
         data-testid={testId}
+        style={style}
         onPointerDown={(event) => event.stopPropagation()}
         onKeyDown={onKeyDown}
         {...presence.exitProps}
