@@ -21,6 +21,7 @@ How to write it:
 
 - The workflow button in the top bar is hidden when omp-dynamic-workflows is not installed.
 - The selected task tab now uses an accent outline and a top-bar baseline instead of a barely visible background shade.
+- The session tree can now return to a message in the middle of an older branch after a rewind, instead of failing with a generic error.
 
 ## [0.13.4] - 2026-12-08
 
