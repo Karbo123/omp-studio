@@ -672,6 +672,8 @@ export interface ProjectChatGraphNode {
   onCurrentBranch: boolean;
   /** 当前分支上最后一个用户节点。 */
   current: boolean;
+  /** 这一轮在会话树里是否已有助手回复（下一条用户消息之前）。 */
+  hasReply: boolean;
   lastTurn: "completed" | "error" | "aborted" | "interrupted" | "pending" | null;
 }
 

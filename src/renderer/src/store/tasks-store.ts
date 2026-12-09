@@ -74,3 +74,11 @@ export function getTask(taskId: TaskId): TaskState | null {
 export function useTaskIdle(taskId: TaskId): boolean {
   return useStoreValue(tasksStore, (state) => state.byId[taskId]?.status === "idle");
 }
+
+/** 任务是否正在跑（starting / running）；needs_you 这类等待用户的状态不算。 */
+export function useTaskRunning(taskId: TaskId): boolean {
+  return useStoreValue(tasksStore, (state) => {
+    const status = state.byId[taskId]?.status;
+    return status === "running" || status === "starting";
+  });
+}

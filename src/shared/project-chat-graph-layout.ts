@@ -1,35 +1,117 @@
-// 项目会话图（Chat Graph）的布局：纯计算，渲染进程和单测共用。只画用户消息轮次，压缩点 / 分支摘要投影到最近的用户祖先。
-// 读法同 git 提交图：一条会话 / 一条分支一条 lane（Y），轮次沿时间向右推进（X）；当前选中任务所在会话在 lane 0，
-// 分叉向下方的新 lane 生长。收起一个分叉点 = 隐藏它的全部子孙（含跨会话子分支），X 按画出来的轮次重排。
-import type { ProjectChatGraphNode, ProjectChatGraphSession, ProjectChatGraphView } from "./ipc.ts";
+// 项目会话图（Chat Graph）的布局：纯计算，渲染进程和单测共用。
+// 宏观上一条连续分支 = 一条三次贝塞尔曲线，轮次只是曲线上的刻度；分叉子曲线从父曲线某个轮次刻度的精确坐标出发。
+// 读法：当前选中任务所在会话在 lane 0，分叉向下方的新 lane 生长；同会话的分叉和跨会话子会话都各自起一条子曲线。
+// 收起一个分叉点 = 隐藏它的全部子孙（含跨会话子分支），曲线和刻度按剩下的轮次重排。
+import type { ProjectChatGraphNode, ProjectChatGraphView } from "./ipc.ts";
 import { sessionBranchSummary } from "./session-branch-layout.ts";
 
-/** 节点矩形（React Flow 的 node 尺寸）。 */
-export const projectGraphNodeWidth = 176;
-export const projectGraphNodeHeight = 46;
-/** 相邻两轮的水平间距（比节点宽，留出连线的直线段）。 */
-export const projectGraphStepX = 200;
-/** 相邻两条 lane 的垂直间距。 */
-export const projectGraphLaneHeight = 74;
 /** 画布四周留白。 */
 export const projectGraphPad = 16;
+/** 相邻两条 lane 的垂直间距。 */
+export const projectGraphLaneHeight = 74;
+/** 曲线拖拽后的最小水平跨度（弧长不会小于它）。 */
+export const projectGraphMinCurveLength = 100;
+/** 根曲线首尾轮次到端点的内边距。 */
+const projectGraphCurveEndPad = 12;
+/** 子曲线起点到第 1 个轮次的最小引导弧长，避免和父曲线分叉点刻度重叠。 */
+export const projectGraphCurveLead = 24;
+/** 弧长查找表的分段数（65 个采样点）。 */
+const projectGraphCurveSamples = 64;
+
+export interface ProjectChatGraphPoint {
+  x: number;
+  y: number;
+}
+
+export interface ProjectChatGraphCurveAdjustment {
+  /** 根曲线起点水平偏移（子曲线起点固定吸附父曲线）。 */
+  startDx?: number;
+  /** 根曲线起点垂直偏移。 */
+  startDy?: number;
+  /** 终点水平偏移（拖拽改变显示长度）。 */
+  endDx?: number;
+  /** 终点垂直偏移（拖拽改变终点高度）。 */
+  endDy?: number;
+}
+
+export type ProjectChatGraphAdjustments = Readonly<Record<string, ProjectChatGraphCurveAdjustment>>;
+
+export interface ProjectChatGraphCubicSample {
+  t: number;
+  point: ProjectChatGraphPoint;
+  /** 从起点到这里的累计弧长。 */
+  distance: number;
+}
+
+export interface ProjectChatGraphCubic {
+  p0: ProjectChatGraphPoint;
+  c1: ProjectChatGraphPoint;
+  c2: ProjectChatGraphPoint;
+  p1: ProjectChatGraphPoint;
+  /** 曲线总弧长。 */
+  length: number;
+  /** 65 个采样点（含首尾），供弧长参数化用。 */
+  samples: readonly ProjectChatGraphCubicSample[];
+}
+
+export interface ProjectChatGraphCurveTick {
+  nodeKey: string;
+  /** 刻度中心（画布坐标）。 */
+  point: ProjectChatGraphPoint;
+  /** 单位切向量。 */
+  tangent: ProjectChatGraphPoint;
+  /** 单位法向量（切向量逆时针 90°）。 */
+  normal: ProjectChatGraphPoint;
+  /** 归一化弧长参数 0..1。 */
+  u: number;
+}
+
+export interface ProjectChatGraphCurve {
+  /** 曲线起点节点 key（也是曲线 id）。 */
+  id: string;
+  sessionId: string;
+  /** 颜色按 lane 取 chart 系列色。 */
+  lane: number;
+  startNodeKey: string;
+  nodeKeys: string[];
+  /** 父曲线；根曲线为 null。 */
+  parentCurveId: string | null;
+  /** 子曲线吸附在父曲线的哪个轮次上。 */
+  anchorNodeKey: string | null;
+  crossSession: boolean;
+  p0: ProjectChatGraphPoint;
+  p1: ProjectChatGraphPoint;
+  c1: ProjectChatGraphPoint;
+  c2: ProjectChatGraphPoint;
+  /** 实际弧长。 */
+  length: number;
+  /** 65 个弧长采样点，供卡片避让等屏幕几何计算。 */
+  samples: readonly ProjectChatGraphCubicSample[];
+  ticks: ProjectChatGraphCurveTick[];
+}
 
 export interface ProjectChatGraphLayoutNode {
   nodeKey: string;
   sessionId: string;
   taskId: ProjectChatGraphNode["taskId"];
   entryId: string;
+  /** 这条用户消息的时间戳（毫秒）；没有为 null。 */
+  timestamp: number | null;
   /** 会话内第几条用户消息（1 起；收起分支也不变）。 */
   turn: number;
+  /** 这条轮次在所属曲线里的序号（1 起）。 */
+  turnIndex: number;
   /** 圆圈旁的摘要（中文 5 字 / 英文 10 字符，复用会话树的分支摘要口径）。 */
   summary: string;
-  /** 完整的第一行文字（悬停提示）。 */
+  /** 完整文字（悬停提示 / 消息卡片）。 */
   text: string;
   label: string | null;
   /** 会话最后一轮的结果（颜色点 / 状态）。 */
   status: ProjectChatGraphNode["lastTurn"];
-  /** 当前分支上的最后一个用户节点。 */
+  /** 当前分支上最后一个用户节点。 */
   current: boolean;
+  /** 这一轮已有助手回复，可以「分叉（回复后）」。 */
+  hasReply: boolean;
   onCurrentBranch: boolean;
   /** 所有子节点数（同会话分叉 + 跨会话子分支）；> 1 才能收起。 */
   branches: number;
@@ -40,24 +122,16 @@ export interface ProjectChatGraphLayoutNode {
   /** 跨会话分叉子会话的第一轮（它的父节点在另一个会话里）。 */
   crossSession: boolean;
   lane: number;
-  /** 节点左上角（React Flow 的 position）。 */
+  /** 所属曲线 id。 */
+  curveId: string;
+  /** 刻度中心（画布坐标）。 */
   x: number;
   y: number;
 }
 
-export interface ProjectChatGraphLayoutEdge {
-  source: string;
-  target: string;
-  /** 目标节点的 lane：连线按分支上色。 */
-  lane: number;
-  crossSession: boolean;
-  /** 两段都在当前分支上。 */
-  onCurrentBranch: boolean;
-}
-
 export interface ProjectChatGraphLayout {
   nodes: ProjectChatGraphLayoutNode[];
-  edges: ProjectChatGraphLayoutEdge[];
+  curves: ProjectChatGraphCurve[];
   /** 画布内容大小（留白算在内）。 */
   width: number;
   height: number;
@@ -66,36 +140,129 @@ export interface ProjectChatGraphLayout {
   total: number;
 }
 
-/** 会话的父会话 id；`parentId` 可能指向不在这张图里的会话。 */
-function sessionOrder(sessions: readonly ProjectChatGraphSession[]): ProjectChatGraphSession[] {
-  const byId = new Map(sessions.map((session) => [session.id, session]));
-  const ordered: ProjectChatGraphSession[] = [];
-  const seen = new Set<string>();
-  const visit = (session: ProjectChatGraphSession): void => {
-    if (seen.has(session.id)) return;
-    seen.add(session.id);
-    ordered.push(session);
-    for (const child of sessions) if (child.parentId === session.id) visit(child);
+/** 初始水平跨度：轮次越多越长，但亚线性，100+ 轮也不会拉出超长链条。 */
+export function projectGraphCurveWidth(turns: number): number {
+  return Math.min(640, Math.max(120, 80 + 28 * Math.sqrt(Math.max(1, turns))));
+}
+
+/** 三次贝塞尔的控制点：终点在上/下时都先离开父曲线，再平滑收敛为水平；水平时退化为直线。 */
+export function projectGraphCurveControls(
+  p0: ProjectChatGraphPoint,
+  p1: ProjectChatGraphPoint,
+): { c1: ProjectChatGraphPoint; c2: ProjectChatGraphPoint } {
+  const dx = p1.x - p0.x;
+  const dy = p1.y - p0.y;
+  const k1 = dy === 0 ? 0.33 : 0.22;
+  const k2 = dy === 0 ? 0.66 : 0.65;
+  return {
+    c1: { x: p0.x + dx * k1, y: p1.y },
+    c2: { x: p0.x + dx * k2, y: p1.y },
   };
-  for (const session of sessions) if (session.parentId === null || !byId.has(session.parentId)) visit(session);
-  for (const session of sessions) visit(session);
-  return ordered;
+}
+
+function cubicPoint(curve: ProjectChatGraphCubic, t: number): ProjectChatGraphPoint {
+  const mt = 1 - t;
+  const a = mt * mt * mt;
+  const b = 3 * mt * mt * t;
+  const c = 3 * mt * t * t;
+  const d = t * t * t;
+  return {
+    x: a * curve.p0.x + b * curve.c1.x + c * curve.c2.x + d * curve.p1.x,
+    y: a * curve.p0.y + b * curve.c1.y + c * curve.c2.y + d * curve.p1.y,
+  };
+}
+
+function cubicDerivative(curve: ProjectChatGraphCubic, t: number): ProjectChatGraphPoint {
+  const mt = 1 - t;
+  return {
+    x:
+      3 * mt * mt * (curve.c1.x - curve.p0.x) +
+      6 * mt * t * (curve.c2.x - curve.c1.x) +
+      3 * t * t * (curve.p1.x - curve.c2.x),
+    y:
+      3 * mt * mt * (curve.c1.y - curve.p0.y) +
+      6 * mt * t * (curve.c2.y - curve.c1.y) +
+      3 * t * t * (curve.p1.y - curve.c2.y),
+  };
+}
+
+/** 三次贝塞尔 + 64 段弧长 LUT。 */
+export function buildProjectGraphCubic(p0: ProjectChatGraphPoint, p1: ProjectChatGraphPoint): ProjectChatGraphCubic {
+  const { c1, c2 } = projectGraphCurveControls(p0, p1);
+  const curve: ProjectChatGraphCubic = { p0, c1, c2, p1, length: 0, samples: [] };
+  const samples: ProjectChatGraphCubicSample[] = [];
+  let previous = p0;
+  let distance = 0;
+  for (let index = 0; index <= projectGraphCurveSamples; index += 1) {
+    const t = index / projectGraphCurveSamples;
+    const point = index === 0 ? p0 : index === projectGraphCurveSamples ? p1 : cubicPoint(curve, t);
+    if (index > 0) distance += Math.hypot(point.x - previous.x, point.y - previous.y);
+    samples.push({ t, point, distance });
+    previous = point;
+  }
+  return { ...curve, length: distance, samples };
+}
+
+/** 弧长 s 处的点（按 LUT 线性插值）。 */
+export function projectGraphPointAtLength(curve: ProjectChatGraphCubic, s: number): ProjectChatGraphPoint {
+  const distance = Math.min(curve.length, Math.max(0, s));
+  let lo = 0;
+  let hi = curve.samples.length - 1;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (curve.samples[mid]!.distance < distance) lo = mid + 1;
+    else hi = mid;
+  }
+  const index = Math.max(1, lo);
+  const before = curve.samples[index - 1]!;
+  const after = curve.samples[index]!;
+  const span = after.distance - before.distance;
+  const t = span === 0 ? 0 : (distance - before.distance) / span;
+  return {
+    x: before.point.x + (after.point.x - before.point.x) * t,
+    y: before.point.y + (after.point.y - before.point.y) * t,
+  };
+}
+
+/** 弧长 s 处的单位切向量。 */
+export function projectGraphTangentAtLength(curve: ProjectChatGraphCubic, s: number): ProjectChatGraphPoint {
+  const distance = Math.min(curve.length, Math.max(0, s));
+  let lo = 0;
+  let hi = curve.samples.length - 1;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (curve.samples[mid]!.distance < distance) lo = mid + 1;
+    else hi = mid;
+  }
+  const index = Math.max(1, lo);
+  const before = curve.samples[index - 1]!;
+  const after = curve.samples[index]!;
+  const span = after.distance - before.distance;
+  const t = span === 0 ? 0 : (distance - before.distance) / span;
+  const derivative = cubicDerivative(curve, before.t + (after.t - before.t) * t);
+  const length = Math.hypot(derivative.x, derivative.y);
+  return length === 0 ? { x: 1, y: 0 } : { x: derivative.x / length, y: derivative.y / length };
+}
+
+/** SVG path（三次贝塞尔）。 */
+export function projectGraphCurvePath(curve: ProjectChatGraphCurve): string {
+  return `M ${curve.p0.x} ${curve.p0.y} C ${curve.c1.x} ${curve.c1.y} ${curve.c2.x} ${curve.c2.y} ${curve.p1.x} ${curve.p1.y}`;
 }
 
 /**
- * 图 → 布局。`collapsed` 里是收起的节点 nodeKey（只有 `branches > 1` 的节点有效，别的忽略）。
- * 节点顺序 = 图里的顺序（会话索引顺序 + 会话文件顺序）；`currentSessionId` 决定 lane 0。
+ * 图 → 曲线布局。`collapsed` 里是收起的节点 nodeKey（只有 `branches > 1` 的节点有效）。
+ * `adjustments` 是用户拖拽后的视图状态（按曲线 id 存，只影响显示，不写会话文件）。
  */
 export function layoutProjectChatGraph(
   graph: ProjectChatGraphView,
   collapsed: ReadonlySet<string> = new Set(),
+  adjustments: ProjectChatGraphAdjustments = {},
 ): ProjectChatGraphLayout {
   const items = graph.nodes;
   const byKey = new Map(graph.nodes.map((node) => [node.nodeKey, node]));
   const sessionById = new Map(graph.sessions.map((session) => [session.id, session]));
   const currentSessionId = graph.currentSessionId ?? null;
 
-  // 当前会话到根的链：这条链上的会话优先占 lane 0。
   const currentChain = new Set<string>();
   for (let id = currentSessionId; id !== null && !currentChain.has(id);) {
     currentChain.add(id);
@@ -111,7 +278,6 @@ export function layoutProjectChatGraph(
     else if (!siblings.includes(child)) siblings.push(child);
     if (!parentOf.has(child)) parentOf.set(child, parent);
   };
-
   for (const node of items) {
     if (node.parentEntryId !== null) addChild(`${node.sessionId}:${node.parentEntryId}`, node.nodeKey);
   }
@@ -140,64 +306,33 @@ export function layoutProjectChatGraph(
     hiddenBy.set(node.nodeKey, count);
   }
 
-  /** 主孩子：当前会话的跨会话子分支 > 当前链上的孩子 > 当前分支上的孩子 > 第一个。 */
-  const mainChild = new Map<string, string | undefined>();
+  // 主孩子：当前分支上的同会话孩子 > 第一个同会话孩子；跨会话孩子永远另起一条曲线。
+  const continuation = new Map<string, string | undefined>();
   for (const [parent, ids] of children) {
-    const chosen =
-      ids.find((key) => byKey.get(key)?.sessionId === currentSessionId) ??
-      ids.find((key) => currentChain.has(byKey.get(key)?.sessionId ?? "")) ??
-      ids.find((key) => byKey.get(key)?.onCurrentBranch === true) ??
-      ids[0];
-    mainChild.set(parent, chosen);
+    const sameSession = ids.filter((key) => !hidden.has(key) && byKey.get(key)?.crossSessionFrom === null);
+    continuation.set(parent, sameSession.find((key) => byKey.get(key)?.onCurrentBranch === true) ?? sameSession[0]);
   }
 
-  // lane：从根往下走，主孩子接父节点的 lane，其余孩子各开一条新 lane。
+  // lane：主孩子接父节点的 lane，其余孩子各开一条新 lane。
   const lanes = new Map<string, number>();
   let nextLane = 0;
   const place = (key: string, lane: number): void => {
     if (lanes.has(key)) return;
     lanes.set(key, lane);
     const ids = (children.get(key) ?? []).filter((child) => !hidden.has(child));
-    ids.forEach((child, index) => place(child, index === 0 ? lane : nextLane++));
+    const main = continuation.get(key);
+    if (main !== undefined) place(main, lane);
+    for (const child of ids) if (child !== main) place(child, nextLane++);
   };
 
-  const roots = graph.nodes.filter((node) => !parentOf.has(node.nodeKey) && !hidden.has(node.nodeKey));
-  // 当前链的根排前面，确保它拿到 lane 0；其余根各占一条新 lane。
+  const visibleItems = items.filter((node) => !hidden.has(node.nodeKey));
+  const roots = visibleItems.filter((node) => !parentOf.has(node.nodeKey));
   const orderedRoots = [
     ...roots.filter((node) => currentChain.has(node.sessionId)),
     ...roots.filter((node) => !currentChain.has(node.sessionId)),
   ];
   for (const node of orderedRoots) place(node.nodeKey, nextLane++);
-  // 环（理论上不会有）：还没 place 的节点各给一条 lane，至少画得出来。
-  for (const node of items) {
-    if (hidden.has(node.nodeKey) || lanes.has(node.nodeKey)) continue;
-    place(node.nodeKey, nextLane++);
-  }
-
-  // X：每个会话从自己的起点开始，父节点右边一列；同一次分叉的兄弟节点在同一列（不同 lane），
-  // 这样从分叉点画到兄弟分支的线不会穿过中间那条分支的节点。子会话接在父会话分叉点右边一列。
-  const orderedSessions = sessionOrder(graph.sessions);
-  const visibleBySession = new Map<string, ProjectChatGraphNode[]>();
-  const columnOf = new Map<string, number>();
-  for (const node of items) {
-    if (hidden.has(node.nodeKey)) continue;
-    const visible = visibleBySession.get(node.sessionId) ?? [];
-    visible.push(node);
-    visibleBySession.set(node.sessionId, visible);
-    const parentKey = node.parentEntryId === null ? null : `${node.sessionId}:${node.parentEntryId}`;
-    columnOf.set(node.nodeKey, parentKey === null ? 0 : (columnOf.get(parentKey) ?? -1) + 1);
-  }
-  const startX = new Map(orderedSessions.map((session) => [session.id, projectGraphPad]));
-  const xOf = (node: ProjectChatGraphNode): number =>
-    (startX.get(node.sessionId) ?? projectGraphPad) + (columnOf.get(node.nodeKey) ?? 0) * projectGraphStepX;
-  for (const session of orderedSessions) {
-    const first = visibleBySession.get(session.id)?.[0];
-    if (first === undefined) continue;
-    if (session.parentId === null || first.crossSessionFrom === null) continue;
-    const source = byKey.get(`${session.parentId}:${first.crossSessionFrom}`);
-    if (source === undefined || hidden.has(source.nodeKey)) continue;
-    startX.set(session.id, xOf(source) + projectGraphStepX);
-  }
+  for (const node of visibleItems) if (!lanes.has(node.nodeKey)) place(node.nodeKey, nextLane++);
 
   const turnOf = new Map<string, number>();
   const perSessionTurn = new Map<string, number>();
@@ -207,56 +342,171 @@ export function layoutProjectChatGraph(
     turnOf.set(node.nodeKey, turn);
   }
 
-  const drawn: ProjectChatGraphLayoutNode[] = [];
-  for (const node of items) {
-    if (hidden.has(node.nodeKey)) continue;
-    const lane = lanes.get(node.nodeKey) ?? 0;
-    drawn.push({
+  const drawn = new Map<string, ProjectChatGraphLayoutNode>();
+  for (const node of visibleItems) {
+    drawn.set(node.nodeKey, {
       nodeKey: node.nodeKey,
       sessionId: node.sessionId,
       taskId: node.taskId,
       entryId: node.entryId,
-      turn: turnOf.get(node.nodeKey) ?? drawn.length + 1,
+      timestamp: node.timestamp,
+      turn: turnOf.get(node.nodeKey) ?? 0,
+      turnIndex: 0,
       summary: sessionBranchSummary(node.text),
       text: node.text,
       label: node.label,
       status: node.lastTurn,
       current: node.current,
+      hasReply: node.hasReply,
       onCurrentBranch: node.onCurrentBranch,
       branches: (children.get(node.nodeKey) ?? []).length,
       collapsed: hiddenBy.has(node.nodeKey),
       hidden: hiddenBy.get(node.nodeKey) ?? 0,
       crossSession: node.crossSessionFrom !== null,
-      lane,
-      x: xOf(node),
-      y: projectGraphPad + lane * projectGraphLaneHeight,
+      lane: lanes.get(node.nodeKey) ?? 0,
+      curveId: "",
+      x: 0,
+      y: 0,
     });
   }
 
-  const drawnByKey = new Map(drawn.map((node) => [node.nodeKey, node]));
-  const edges: ProjectChatGraphLayoutEdge[] = [];
-  for (const node of items) {
-    if (hidden.has(node.nodeKey)) continue;
-    const target = drawnByKey.get(node.nodeKey);
-    if (target === undefined) continue;
-    const parentKey = parentOf.get(node.nodeKey);
-    if (parentKey !== undefined) {
-      const source = drawnByKey.get(parentKey);
-      if (source !== undefined)
-        edges.push({
-          source: parentKey,
-          target: node.nodeKey,
-          lane: target.lane,
-          crossSession: node.crossSessionFrom !== null,
-          onCurrentBranch: source.onCurrentBranch && target.onCurrentBranch,
-        });
+  // 曲线起点：根、跨会话子会话、以及不是父节点主孩子的同会话分叉。
+  const startCache = new Map<string, string>();
+  const curveStartOf = (key: string): string => {
+    const cached = startCache.get(key);
+    if (cached !== undefined) return cached;
+    const node = byKey.get(key);
+    const parentKey = parentOf.get(key);
+    let start = key;
+    if (
+      node !== undefined &&
+      parentKey !== undefined &&
+      !hidden.has(parentKey) &&
+      node.crossSessionFrom === null &&
+      continuation.get(parentKey) === key
+    ) {
+      start = curveStartOf(parentKey);
     }
+    startCache.set(key, start);
+    return start;
+  };
+
+  const chainByStart = new Map<string, string[]>();
+  const starts = visibleItems.filter((node) => curveStartOf(node.nodeKey) === node.nodeKey).map((node) => node.nodeKey);
+  for (const start of starts) {
+    const chain: string[] = [];
+    const seen = new Set<string>();
+    let key: string | undefined = start;
+    while (key !== undefined && !seen.has(key) && !hidden.has(key)) {
+      seen.add(key);
+      chain.push(key);
+      const next = continuation.get(key);
+      key = next !== undefined && !hidden.has(next) ? next : undefined;
+    }
+    chainByStart.set(start, chain);
   }
 
-  const maxLane = drawn.reduce((max, node) => Math.max(max, node.lane), 0);
-  const maxX = drawn.reduce((max, node) => Math.max(max, node.x), 0);
-  const width = drawn.length === 0 ? 0 : maxX + projectGraphNodeWidth + projectGraphPad;
-  const height =
-    drawn.length === 0 ? 0 : projectGraphPad * 2 + maxLane * projectGraphLaneHeight + projectGraphNodeHeight;
-  return { nodes: drawn, edges, width, height, visible: drawn.length, total: graph.nodes.length };
+  const curveByStart = new Map<string, ProjectChatGraphCurve>();
+  const buildCurve = (startKey: string): ProjectChatGraphCurve => {
+    const existing = curveByStart.get(startKey);
+    if (existing !== undefined) return existing;
+    const nodeKeys = chainByStart.get(startKey) ?? [startKey];
+    const first = drawn.get(startKey);
+    const last = drawn.get(nodeKeys.at(-1) ?? startKey);
+    if (first === undefined || last === undefined) throw new Error(`missing layout node ${startKey}`);
+    const adjustment = adjustments[startKey] ?? {};
+    const parentKey = parentOf.get(startKey);
+    let parentCurve: ProjectChatGraphCurve | null = null;
+    let p0: ProjectChatGraphPoint;
+    if (parentKey !== undefined && !hidden.has(parentKey) && byKey.has(parentKey)) {
+      parentCurve = buildCurve(curveStartOf(parentKey));
+      const anchor = parentCurve.ticks.find((tick) => tick.nodeKey === parentKey);
+      p0 = anchor?.point ?? { x: projectGraphPad, y: projectGraphPad + first.lane * projectGraphLaneHeight };
+    } else {
+      p0 = {
+        x: Math.max(projectGraphPad, projectGraphPad + (adjustment.startDx ?? 0)),
+        y: Math.max(projectGraphPad, projectGraphPad + first.lane * projectGraphLaneHeight + (adjustment.startDy ?? 0)),
+      };
+    }
+    const span = Math.max(
+      projectGraphMinCurveLength,
+      projectGraphCurveWidth(nodeKeys.length) + (adjustment.endDx ?? 0),
+    );
+    const p1 = {
+      x: p0.x + span,
+      y: Math.max(projectGraphPad, projectGraphPad + last.lane * projectGraphLaneHeight + (adjustment.endDy ?? 0)),
+    };
+    const cubic = buildProjectGraphCubic(p0, p1);
+    const isChild = parentCurve !== null;
+    const usableStart = isChild ? projectGraphCurveLead : projectGraphCurveEndPad;
+    const usableEnd = cubic.length - projectGraphCurveEndPad;
+    const usable = Math.max(1, usableEnd - usableStart);
+    const ticks: ProjectChatGraphCurveTick[] = nodeKeys.map((nodeKey, index) => {
+      const distance =
+        nodeKeys.length === 1 ? usableStart + usable / 2 : usableStart + (index / (nodeKeys.length - 1)) * usable;
+      const point = projectGraphPointAtLength(cubic, distance);
+      const tangent = projectGraphTangentAtLength(cubic, distance);
+      return {
+        nodeKey,
+        point,
+        tangent,
+        normal: { x: -tangent.y, y: tangent.x },
+        u: cubic.length === 0 ? 0 : distance / cubic.length,
+      };
+    });
+    const curve: ProjectChatGraphCurve = {
+      id: startKey,
+      sessionId: first.sessionId,
+      lane: first.lane,
+      startNodeKey: startKey,
+      nodeKeys,
+      parentCurveId: parentCurve?.id ?? null,
+      anchorNodeKey: parentKey ?? null,
+      crossSession: first.crossSession,
+      p0,
+      p1,
+      c1: cubic.c1,
+      c2: cubic.c2,
+      length: cubic.length,
+      samples: cubic.samples,
+      ticks,
+    };
+    for (const [index, tick] of ticks.entries()) {
+      const node = drawn.get(tick.nodeKey);
+      if (node === undefined) continue;
+      node.curveId = curve.id;
+      node.turnIndex = index + 1;
+      node.x = tick.point.x;
+      node.y = tick.point.y;
+    }
+    curveByStart.set(startKey, curve);
+    return curve;
+  };
+
+  for (const start of starts) buildCurve(start);
+  const startOrder = new Map(starts.map((key, index) => [key, index]));
+  const curves = [...curveByStart.values()].sort((a, b) => (startOrder.get(a.id) ?? 0) - (startOrder.get(b.id) ?? 0));
+
+  let minX = Number.POSITIVE_INFINITY;
+  let maxX = Number.NEGATIVE_INFINITY;
+  let minY = Number.POSITIVE_INFINITY;
+  let maxY = Number.NEGATIVE_INFINITY;
+  for (const curve of curves) {
+    minX = Math.min(minX, curve.p0.x, curve.p1.x);
+    maxX = Math.max(maxX, curve.p0.x, curve.p1.x);
+    minY = Math.min(minY, curve.p0.y, curve.p1.y);
+    maxY = Math.max(maxY, curve.p0.y, curve.p1.y);
+  }
+  const hasCurves = curves.length > 0 && Number.isFinite(minX);
+  const width = hasCurves ? Math.max(projectGraphPad * 2, maxX - Math.min(0, minX) + projectGraphPad) : 0;
+  const height = hasCurves ? Math.max(projectGraphPad * 2, maxY - Math.min(0, minY) + projectGraphPad) : 0;
+
+  return {
+    nodes: [...drawn.values()],
+    curves,
+    width,
+    height,
+    visible: visibleItems.length,
+    total: graph.nodes.length,
+  };
 }

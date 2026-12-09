@@ -1,0 +1,703 @@
+// Chat Graph 的曲线画布：宏观只画分支曲线；选中一条后只在鼠标附近画轮次刻度，点击刻度锁定消息卡片。
+// 画布自己处理滚轮缩放、空白拖拽平移、端点拖拽长度；曲线几何和弧长参数化在 shared/project-chat-graph-layout.ts。
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+  type PointerEvent as ReactPointerEvent,
+  type WheelEvent as ReactWheelEvent,
+} from "react";
+import type { ForkMode } from "../../../../shared/ipc.ts";
+import {
+  projectGraphCurvePath,
+  projectGraphPointAtLength,
+  type ProjectChatGraphCurve,
+  type ProjectChatGraphCurveAdjustment,
+  type ProjectChatGraphCurveTick,
+  type ProjectChatGraphAdjustments,
+  type ProjectChatGraphLayout,
+  type ProjectChatGraphLayoutNode,
+  type ProjectChatGraphPoint,
+} from "../../../../shared/project-chat-graph-layout.ts";
+import { useT } from "../../i18n/use-t.ts";
+import { ChatGraphCard } from "./ChatGraphCard.tsx";
+
+const laneColors = ["--chart-1", "--chart-2", "--chart-3", "--chart-4", "--chart-5", "--chart-6"] as const;
+const tickRadius = 140;
+const tickSnap = 24;
+const handleRadius = 24;
+const minZoom = 0.1;
+const maxZoom = 4;
+
+interface Viewport {
+  x: number;
+  y: number;
+  zoom: number;
+}
+
+interface HandleDrag {
+  curveId: string;
+  end: "start" | "end";
+  clientX: number;
+  clientY: number;
+  base: ProjectChatGraphCurveAdjustment;
+}
+
+function clamp(value: number, min: number, max: number): number {
+  return Math.min(max, Math.max(min, value));
+}
+
+function distance(a: ProjectChatGraphPoint, b: ProjectChatGraphPoint): number {
+  return Math.hypot(a.x - b.x, a.y - b.y);
+}
+
+function laneColor(lane: number): string {
+  return `var(${laneColors[lane % laneColors.length]})`;
+}
+
+export interface ChatGraphCanvasProps {
+  layout: ProjectChatGraphLayout;
+  matched: ReadonlySet<string> | null;
+  collapsed: ReadonlySet<string>;
+  busy: boolean;
+  fitToken: number;
+  adjustments: ProjectChatGraphAdjustments;
+  sessionTitleOf(sessionId: string): string;
+  onAdjust(curveId: string, adjustment: ProjectChatGraphCurveAdjustment): void;
+  onFork(node: ProjectChatGraphLayoutNode, mode: ForkMode): void;
+  onOpen(node: ProjectChatGraphLayoutNode): void;
+  onBranch(node: ProjectChatGraphLayoutNode, summarize: boolean): void;
+  onLabel(node: ProjectChatGraphLayoutNode, label: string | null): Promise<void>;
+  onToggleCollapse(nodeKey: string): void;
+  onHoverNode(node: ProjectChatGraphLayoutNode | null): void;
+}
+
+export function ChatGraphCanvas(props: ChatGraphCanvasProps) {
+  const t = useT();
+  const container = useRef<HTMLDivElement>(null);
+  const [viewport, setViewport] = useState<Viewport>({ x: 0, y: 0, zoom: 1 });
+  const [pointer, setPointer] = useState<ProjectChatGraphPoint | null>(null);
+  const [hoverTick, setHoverTick] = useState<string | null>(null);
+  const [hoverHandle, setHoverHandle] = useState<{ curveId: string; end: "start" | "end" } | null>(null);
+  const [selectedCurve, setSelectedCurve] = useState<string | null>(null);
+  const [selectedTick, setSelectedTick] = useState<string | null>(null);
+  const [cardHovered, setCardHovered] = useState(false);
+  const [cardHeight, setCardHeight] = useState(0);
+  const cardRef = useRef<HTMLDivElement>(null);
+  const [dragging, setDragging] = useState(false);
+  const [handleDrag, setHandleDrag] = useState<HandleDrag | null>(null);
+  const [size, setSize] = useState({ width: 0, height: 0 });
+  const pan = useRef<{ clientX: number; clientY: number; view: Viewport; moved: boolean } | null>(null);
+  const layoutRef = useRef(props.layout);
+  layoutRef.current = props.layout;
+
+  const nodeByKey = useMemo(
+    () => new Map(props.layout.nodes.map((node) => [node.nodeKey, node])),
+    [props.layout.nodes],
+  );
+  const selected = props.layout.curves.find((curve) => curve.id === selectedCurve) ?? null;
+  const activeTick = selected?.ticks.find((tick) => tick.nodeKey === (selectedTick ?? hoverTick)) ?? null;
+  const activeNode = activeTick === null ? null : (nodeByKey.get(activeTick.nodeKey) ?? null);
+
+  // 卡片真实高度随消息/按钮变化；测量后再选位置，避免估计值让卡片压到曲线上。
+  useEffect(() => {
+    const element = cardRef.current;
+    if (element === null) {
+      setCardHeight(0);
+      return;
+    }
+    const observer = new ResizeObserver(() => setCardHeight(element.offsetHeight));
+    observer.observe(element);
+    setCardHeight(element.offsetHeight);
+    return () => observer.disconnect();
+  }, [activeTick?.nodeKey]);
+
+  useEffect(() => {
+    const element = container.current;
+    if (element === null) return;
+    const observer = new ResizeObserver(() => {
+      setSize({ width: element.clientWidth, height: element.clientHeight });
+    });
+    observer.observe(element);
+    setSize({ width: element.clientWidth, height: element.clientHeight });
+    return () => observer.disconnect();
+  }, []);
+
+  const fit = useCallback(() => {
+    const element = container.current;
+    if (element === null) return;
+    const { width, height } = layoutRef.current;
+    if (width <= 0 || height <= 0) return;
+    const pad = 32;
+    const zoom = clamp(
+      Math.min((element.clientWidth - pad * 2) / width, (element.clientHeight - pad * 2) / height),
+      minZoom,
+      maxZoom,
+    );
+    setViewport({
+      zoom,
+      x: (element.clientWidth - width * zoom) / 2,
+      y: (element.clientHeight - height * zoom) / 2,
+    });
+  }, []);
+
+  useEffect(() => {
+    fit();
+  }, [fit, props.fitToken]);
+
+  useEffect(() => {
+    if (selectedCurve !== null && !props.layout.curves.some((curve) => curve.id === selectedCurve)) {
+      setSelectedCurve(null);
+      setSelectedTick(null);
+    }
+    if (selectedTick !== null && !props.layout.nodes.some((node) => node.nodeKey === selectedTick)) {
+      setSelectedTick(null);
+    }
+  }, [props.layout.curves, props.layout.nodes, selectedCurve, selectedTick]);
+
+  useEffect(() => {
+    if (selectedCurve === null) setHoverTick(null);
+  }, [selectedCurve]);
+
+  const onHoverNode = props.onHoverNode;
+  useEffect(() => {
+    onHoverNode(activeNode);
+  }, [activeNode, onHoverNode]);
+
+  useEffect(() => {
+    if (selectedCurve === null && selectedTick === null) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      const target = event.target;
+      if (target instanceof Element && target.closest(".chat-graph-card") !== null) return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      if (selectedTick !== null) setSelectedTick(null);
+      else setSelectedCurve(null);
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [selectedCurve, selectedTick]);
+
+  useEffect(() => {
+    if (handleDrag === null) return;
+    const onMove = (event: PointerEvent) => {
+      const curve = props.layout.curves.find((item) => item.id === handleDrag.curveId);
+      if (curve === undefined) return;
+      const dx = (event.clientX - handleDrag.clientX) / viewport.zoom;
+      const dy = (event.clientY - handleDrag.clientY) / viewport.zoom;
+      const base = handleDrag.base;
+      if (handleDrag.end === "end") {
+        props.onAdjust(curve.id, { ...base, endDx: (base.endDx ?? 0) + dx, endDy: (base.endDy ?? 0) + dy });
+      } else if (curve.parentCurveId === null) {
+        props.onAdjust(curve.id, { ...base, startDx: (base.startDx ?? 0) + dx, startDy: (base.startDy ?? 0) + dy });
+      } else {
+        // 子曲线起点必须留在父曲线锚点上：拖首端改为反向调整终点跨度。
+        props.onAdjust(curve.id, { ...base, endDx: (base.endDx ?? 0) - dx });
+      }
+    };
+    const onUp = () => {
+      setHandleDrag(null);
+      setDragging(false);
+    };
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", onUp);
+    return () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onUp);
+    };
+  }, [handleDrag, props, viewport.zoom]);
+
+  const screenOf = useCallback(
+    (point: ProjectChatGraphPoint): ProjectChatGraphPoint => ({
+      x: point.x * viewport.zoom + viewport.x,
+      y: point.y * viewport.zoom + viewport.y,
+    }),
+    [viewport.x, viewport.y, viewport.zoom],
+  );
+
+  const graphOf = (clientX: number, clientY: number): ProjectChatGraphPoint => {
+    const rect = container.current?.getBoundingClientRect();
+    if (rect === undefined) return { x: 0, y: 0 };
+    return {
+      x: (clientX - rect.left - viewport.x) / viewport.zoom,
+      y: (clientY - rect.top - viewport.y) / viewport.zoom,
+    };
+  };
+
+  const selectCurve = (curveId: string) => {
+    if (selectedCurve !== curveId) {
+      setSelectedCurve(curveId);
+      setSelectedTick(null);
+      setHoverTick(null);
+      setHoverHandle(null);
+    }
+  };
+
+  const selectTick = (curve: ProjectChatGraphCurve, tick: ProjectChatGraphCurveTick) => {
+    setSelectedCurve(curve.id);
+    setHoverHandle(null);
+    setSelectedTick((current) => (current === tick.nodeKey ? null : tick.nodeKey));
+  };
+
+  const onWheel = (event: ReactWheelEvent<HTMLDivElement>) => {
+    event.preventDefault();
+    const rect = container.current?.getBoundingClientRect();
+    if (rect === undefined) return;
+    const mx = event.clientX - rect.left;
+    const my = event.clientY - rect.top;
+    const nextZoom = clamp(viewport.zoom * Math.exp(-event.deltaY * 0.0015), minZoom, maxZoom);
+    const graphX = (mx - viewport.x) / viewport.zoom;
+    const graphY = (my - viewport.y) / viewport.zoom;
+    setViewport({ zoom: nextZoom, x: mx - graphX * nextZoom, y: my - graphY * nextZoom });
+  };
+
+  const onPointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (event.button !== 0) return;
+    if ((event.target as Element).closest("[data-graph-interactive]") !== null) return;
+    event.currentTarget.setPointerCapture(event.pointerId);
+    pan.current = { clientX: event.clientX, clientY: event.clientY, view: viewport, moved: false };
+    setDragging(true);
+  };
+
+  const onPointerMove = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (handleDrag !== null) return;
+    if (pan.current !== null) {
+      const dx = event.clientX - pan.current.clientX;
+      const dy = event.clientY - pan.current.clientY;
+      if (Math.abs(dx) + Math.abs(dy) > 3) pan.current.moved = true;
+      setViewport({ ...pan.current.view, x: pan.current.view.x + dx, y: pan.current.view.y + dy });
+      return;
+    }
+    const graph = graphOf(event.clientX, event.clientY);
+    setPointer(graph);
+    const rect = container.current?.getBoundingClientRect();
+    if (rect === undefined) return;
+    let nextHandle: { curveId: string; end: "start" | "end" } | null = null;
+    if (selectedCurve === null) {
+      let bestHandle = handleRadius / viewport.zoom;
+      for (const curve of props.layout.curves) {
+        for (const end of ["start", "end"] as const) {
+          const point = end === "start" ? curve.p0 : curve.p1;
+          const distanceToHandle = distance(graph, point);
+          if (distanceToHandle <= bestHandle) {
+            bestHandle = distanceToHandle;
+            nextHandle = { curveId: curve.id, end };
+          }
+        }
+      }
+    }
+    setHoverHandle((current) =>
+      current?.curveId === nextHandle?.curveId && current?.end === nextHandle?.end ? current : nextHandle,
+    );
+    if (selectedCurve === null || cardHovered) {
+      setHoverTick(null);
+      return;
+    }
+    const curve = props.layout.curves.find((item) => item.id === selectedCurve);
+    if (curve === undefined) return;
+    let best: string | null = null;
+    let bestDistance = tickSnap / viewport.zoom;
+    for (const tick of curve.ticks) {
+      const distanceToTick = distance(graph, tick.point);
+      if (distanceToTick <= bestDistance) {
+        bestDistance = distanceToTick;
+        best = tick.nodeKey;
+      }
+    }
+    setHoverTick((current) => (current === best ? current : best));
+  };
+
+  const onPointerUp = (event: ReactPointerEvent<HTMLDivElement>) => {
+    const current = pan.current;
+    pan.current = null;
+    setDragging(false);
+    if (event.currentTarget.hasPointerCapture(event.pointerId))
+      event.currentTarget.releasePointerCapture(event.pointerId);
+    if (current !== null && !current.moved) {
+      if (selectedTick !== null) setSelectedTick(null);
+      else if (selectedCurve !== null) setSelectedCurve(null);
+    }
+  };
+
+  const onPointerLeave = () => {
+    if (pan.current !== null || handleDrag !== null) return;
+    setPointer(null);
+    setHoverTick(null);
+    setHoverHandle(null);
+  };
+
+  const startHandle = (
+    event: ReactPointerEvent<SVGCircleElement>,
+    curve: ProjectChatGraphCurve,
+    end: "start" | "end",
+  ) => {
+    event.preventDefault();
+    event.stopPropagation();
+    setHandleDrag({
+      curveId: curve.id,
+      end,
+      clientX: event.clientX,
+      clientY: event.clientY,
+      base: props.adjustments[curve.id] ?? {},
+    });
+    setDragging(true);
+  };
+
+  const curveOrder = useMemo(
+    () => [...props.layout.curves].sort((a, b) => (a.id === selectedCurve ? 1 : 0) - (b.id === selectedCurve ? 1 : 0)),
+    [props.layout.curves, selectedCurve],
+  );
+
+  const visibleTicks = useMemo(() => {
+    if (selected === null) return [];
+    return selected.ticks
+      .map((tick) => {
+        const node = nodeByKey.get(tick.nodeKey);
+        const always =
+          tick.nodeKey === selectedTick || node?.label !== null || props.matched?.has(tick.nodeKey) === true;
+        const d = pointer === null ? Number.POSITIVE_INFINITY : distance(pointer, tick.point);
+        const visible = always || d <= tickRadius / viewport.zoom;
+        const alpha =
+          always || d <= (tickRadius * 0.75) / viewport.zoom
+            ? 1
+            : clamp((tickRadius / viewport.zoom - d) / ((tickRadius * 0.25) / viewport.zoom), 0, 1);
+        return { tick, node, visible, alpha };
+      })
+      .filter((item) => item.visible);
+  }, [nodeByKey, pointer, props.matched, selected, selectedTick, viewport.zoom]);
+
+  const searchTicks = useMemo(() => {
+    if (props.matched === null) return [];
+    return props.layout.curves.flatMap((curve) =>
+      curve.id === selectedCurve
+        ? []
+        : curve.ticks
+            .filter((tick) => props.matched?.has(tick.nodeKey) === true)
+            .map((tick) => ({ curve, tick, node: nodeByKey.get(tick.nodeKey) })),
+    );
+  }, [nodeByKey, props.layout.curves, props.matched, selectedCurve]);
+
+  const cardPosition = useMemo(() => {
+    if (activeTick === null || activeNode === null || size.width <= 0) return null;
+    const screen = screenOf(activeTick.point);
+    const width = Math.min(360, size.width - 24);
+    const height = cardHeight > 0 ? cardHeight : 190;
+    const gap = 16;
+    const bounds = { left: 8, top: 8, right: size.width - 8, bottom: size.height - 8 };
+    const candidates = [
+      { left: screen.x + gap, top: screen.y - height - gap },
+      { left: screen.x + gap, top: screen.y + gap },
+      { left: screen.x - width - gap, top: screen.y - height - gap },
+      { left: screen.x - width - gap, top: screen.y + gap },
+    ].map((candidate) => ({
+      left: clamp(candidate.left, bounds.left, Math.max(bounds.left, bounds.right - width)),
+      top: clamp(candidate.top, bounds.top, Math.max(bounds.top, bounds.bottom - height)),
+    }));
+    const overlaps = (rect: { left: number; top: number }) => {
+      const area = {
+        left: rect.left - 8,
+        top: rect.top - 8,
+        right: rect.left + width + 8,
+        bottom: rect.top + height + 8,
+      };
+      const inside = (point: ProjectChatGraphPoint) =>
+        point.x >= area.left && point.x <= area.right && point.y >= area.top && point.y <= area.bottom;
+      let score = 0;
+      for (const curve of props.layout.curves) {
+        if (curve.length > 0) {
+          for (let index = 0; index <= 16; index += 1) {
+            if (inside(screenOf(projectGraphPointAtLength(curve, (curve.length * index) / 16)))) score += 2;
+          }
+        }
+        for (const tick of curve.ticks) if (inside(screenOf(tick.point))) score += 1;
+      }
+      return score;
+    };
+    let best = candidates[0]!;
+    let bestScore = overlaps(best);
+    for (const candidate of candidates.slice(1)) {
+      const score = overlaps(candidate);
+      if (score < bestScore) {
+        best = candidate;
+        bestScore = score;
+      }
+    }
+    return { left: best.left, top: best.top, width };
+  }, [activeNode, activeTick, cardHeight, props.layout.curves, screenOf, size.height, size.width]);
+
+  const dotStyle: CSSProperties = {
+    backgroundImage: "radial-gradient(circle, var(--border) 1px, transparent 1px)",
+    backgroundSize: `${18 * viewport.zoom}px ${18 * viewport.zoom}px`,
+    backgroundPosition: `${viewport.x}px ${viewport.y}px`,
+  };
+
+  return (
+    <div
+      ref={container}
+      className="chat-graph-canvas"
+      data-dragging={dragging || undefined}
+      style={dotStyle}
+      onWheel={onWheel}
+      onPointerDown={onPointerDown}
+      onPointerMove={onPointerMove}
+      onPointerUp={onPointerUp}
+      onPointerLeave={onPointerLeave}
+    >
+      <svg className="chat-graph-svg" width="100%" height="100%" aria-label={t("tree.chatGraphCanvas")}>
+        <g transform={`translate(${viewport.x} ${viewport.y}) scale(${viewport.zoom})`}>
+          {curveOrder.map((curve) => {
+            const isSelected = curve.id === selectedCurve;
+            const curveMatches =
+              props.matched === null || curve.nodeKeys.some((key) => props.matched?.has(key) === true);
+            const dimmed = props.matched !== null && !curveMatches;
+            const opacity = isSelected ? 1 : selectedCurve !== null ? (dimmed ? 0.15 : 0.35) : dimmed ? 0.2 : 0.85;
+            const path = projectGraphCurvePath(curve);
+            return (
+              <g
+                key={curve.id}
+                data-graph-interactive
+                data-testid="chat-graph-curve"
+                data-curve-id={curve.id}
+                data-selected={isSelected || undefined}
+              >
+                <path
+                  d={path}
+                  fill="none"
+                  stroke="transparent"
+                  strokeWidth={18 / viewport.zoom}
+                  pointerEvents="stroke"
+                  cursor="pointer"
+                  onPointerDown={(event) => event.stopPropagation()}
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    selectCurve(curve.id);
+                  }}
+                />
+                {isSelected && (
+                  <path
+                    d={path}
+                    fill="none"
+                    stroke={laneColor(curve.lane)}
+                    strokeWidth={9 / viewport.zoom}
+                    strokeLinecap="round"
+                    opacity={0.16}
+                    pointerEvents="none"
+                  />
+                )}
+                <path
+                  d={path}
+                  fill="none"
+                  stroke={laneColor(curve.lane)}
+                  strokeWidth={(isSelected ? 3.5 : 2) / viewport.zoom}
+                  strokeLinecap="round"
+                  strokeDasharray={curve.crossSession ? `${6 / viewport.zoom} ${5 / viewport.zoom}` : undefined}
+                  opacity={opacity}
+                  pointerEvents="none"
+                  className="chat-graph-curve"
+                />
+                {curve.ticks.map((tick) => {
+                  const node = nodeByKey.get(tick.nodeKey);
+                  if (node === undefined || node.label === null) return null;
+                  return (
+                    <circle
+                      key={`label-${tick.nodeKey}`}
+                      cx={tick.point.x}
+                      cy={tick.point.y}
+                      r={3 / viewport.zoom}
+                      fill={laneColor(curve.lane)}
+                      stroke="var(--bg-sunken)"
+                      strokeWidth={1 / viewport.zoom}
+                      data-graph-interactive
+                      data-testid="chat-graph-label-dot"
+                      aria-label={node.label}
+                      onPointerDown={(event) => event.stopPropagation()}
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        selectTick(curve, tick);
+                      }}
+                    />
+                  );
+                })}
+                {(isSelected || (selectedCurve === null && hoverHandle?.curveId === curve.id)) &&
+                  (["start", "end"] as const).map((end) => {
+                    const point = end === "start" ? curve.p0 : curve.p1;
+                    const hot = hoverHandle?.curveId === curve.id && hoverHandle.end === end;
+                    return (
+                      <circle
+                        key={`handle-${curve.id}-${end}`}
+                        cx={point.x}
+                        cy={point.y}
+                        r={(hot ? 6 : 4.5) / viewport.zoom}
+                        fill="var(--bg-overlay)"
+                        stroke={laneColor(curve.lane)}
+                        strokeWidth={2 / viewport.zoom}
+                        data-graph-interactive
+                        data-testid="chat-graph-handle"
+                        data-curve-id={curve.id}
+                        data-end={end}
+                        style={{ cursor: end === "start" && curve.parentCurveId !== null ? "ew-resize" : "grab" }}
+                        onPointerDown={(event) => startHandle(event, curve, end)}
+                      />
+                    );
+                  })}
+              </g>
+            );
+          })}
+
+          {searchTicks.map(({ curve, tick, node }) =>
+            node === undefined ? null : (
+              <g key={`search-${curve.id}-${tick.nodeKey}`} data-graph-interactive data-testid="chat-graph-search-tick">
+                <line
+                  x1={tick.point.x - tick.normal.x * (7 / viewport.zoom)}
+                  y1={tick.point.y - tick.normal.y * (7 / viewport.zoom)}
+                  x2={tick.point.x + tick.normal.x * (7 / viewport.zoom)}
+                  y2={tick.point.y + tick.normal.y * (7 / viewport.zoom)}
+                  stroke="var(--accent)"
+                  strokeWidth={2 / viewport.zoom}
+                  strokeLinecap="round"
+                  pointerEvents="none"
+                />
+                <line
+                  x1={tick.point.x - tick.normal.x * (8 / viewport.zoom)}
+                  y1={tick.point.y - tick.normal.y * (8 / viewport.zoom)}
+                  x2={tick.point.x + tick.normal.x * (8 / viewport.zoom)}
+                  y2={tick.point.y + tick.normal.y * (8 / viewport.zoom)}
+                  stroke="transparent"
+                  strokeWidth={12 / viewport.zoom}
+                  pointerEvents="stroke"
+                  cursor="pointer"
+                  onPointerDown={(event) => event.stopPropagation()}
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    selectCurve(curve.id);
+                    setSelectedTick(tick.nodeKey);
+                  }}
+                />
+              </g>
+            ),
+          )}
+
+          {visibleTicks.map(({ tick, alpha }) => {
+            const hot = hoverTick === tick.nodeKey;
+            const locked = selectedTick === tick.nodeKey;
+            const matched = props.matched?.has(tick.nodeKey) === true;
+            const length = (locked ? 22 : hot || matched ? 20 : 12) / viewport.zoom;
+            const width = (locked ? 2.5 : hot || matched ? 2 : 1.5) / viewport.zoom;
+            const color = locked
+              ? laneColor(selected?.lane ?? 0)
+              : matched
+                ? "var(--accent)"
+                : hot
+                  ? "var(--text)"
+                  : "var(--text-3)";
+            return (
+              <g
+                key={`tick-${tick.nodeKey}`}
+                data-graph-interactive
+                data-testid="chat-graph-tick"
+                data-node-key={tick.nodeKey}
+              >
+                <line
+                  x1={tick.point.x - tick.normal.x * (length / 2)}
+                  y1={tick.point.y - tick.normal.y * (length / 2)}
+                  x2={tick.point.x + tick.normal.x * (length / 2)}
+                  y2={tick.point.y + tick.normal.y * (length / 2)}
+                  stroke={color}
+                  strokeWidth={width}
+                  strokeLinecap="round"
+                  opacity={alpha}
+                  pointerEvents="none"
+                />
+                <line
+                  x1={tick.point.x - tick.normal.x * (10 / viewport.zoom)}
+                  y1={tick.point.y - tick.normal.y * (10 / viewport.zoom)}
+                  x2={tick.point.x + tick.normal.x * (10 / viewport.zoom)}
+                  y2={tick.point.y + tick.normal.y * (10 / viewport.zoom)}
+                  stroke="transparent"
+                  strokeWidth={14 / viewport.zoom}
+                  pointerEvents="stroke"
+                  cursor="pointer"
+                  onPointerDown={(event) => event.stopPropagation()}
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    if (selected !== null) selectTick(selected, tick);
+                  }}
+                />
+              </g>
+            );
+          })}
+
+          {props.layout.nodes
+            .filter((node) => node.collapsed)
+            .map((node) => (
+              <g
+                key={`collapsed-${node.nodeKey}`}
+                data-graph-interactive
+                data-testid="chat-graph-collapsed"
+                aria-label={t("tree.chatGraphExpandChildren", { count: node.hidden })}
+                data-node-key={node.nodeKey}
+                style={{ cursor: "pointer" }}
+                onPointerDown={(event) => event.stopPropagation()}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  props.onToggleCollapse(node.nodeKey);
+                }}
+              >
+                <circle
+                  cx={node.x}
+                  cy={node.y}
+                  r={9 / viewport.zoom}
+                  fill="var(--accent)"
+                  stroke="var(--bg-sunken)"
+                  strokeWidth={2 / viewport.zoom}
+                />
+                <text
+                  x={node.x}
+                  y={node.y}
+                  fill="var(--text-on-accent)"
+                  fontSize={10 / viewport.zoom}
+                  fontWeight="600"
+                  textAnchor="middle"
+                  dominantBaseline="central"
+                >
+                  +{node.hidden}
+                </text>
+              </g>
+            ))}
+        </g>
+      </svg>
+      {cardPosition !== null && activeNode !== null && activeTick !== null && (
+        <div
+          ref={cardRef}
+          className="chat-graph-card-anchor"
+          data-graph-interactive
+          data-testid="chat-graph-card-anchor"
+          style={{ left: cardPosition.left, top: cardPosition.top, width: cardPosition.width }}
+          onPointerDown={(event) => event.stopPropagation()}
+          onWheel={(event) => event.stopPropagation()}
+        >
+          <ChatGraphCard
+            node={activeNode}
+            sessionTitle={props.sessionTitleOf(activeNode.sessionId)}
+            selected={selectedTick === activeNode.nodeKey}
+            busy={props.busy}
+            collapsed={props.collapsed.has(activeNode.nodeKey)}
+            onClose={() => setSelectedTick(null)}
+            onHover={setCardHovered}
+            onFork={props.onFork}
+            onOpen={props.onOpen}
+            onBranch={props.onBranch}
+            onLabel={props.onLabel}
+            onToggleCollapse={props.onToggleCollapse}
+          />
+        </div>
+      )}
+    </div>
+  );
+}

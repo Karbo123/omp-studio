@@ -14,6 +14,7 @@ import {
   type UserMessage,
 } from "../../../../shared/tsp/user-messages.ts";
 import { useT } from "../../i18n/use-t.ts";
+import { clearMessageFocus, onMessageFocusRequest, pendingMessageFocus } from "../conversation/focus-message.ts";
 import { requestLeaveBottom } from "../conversation/scroll-bus.ts";
 import { onStudioCommand } from "../palette/studio-command.ts";
 import { holdLanding, LANDING_MS } from "./landing.ts";
@@ -175,6 +176,26 @@ export function ConversationLine({ taskId, scroller }: { taskId: TaskId; scrolle
   };
   const jumpRef = useRef(jump);
   jumpRef.current = jump;
+
+  // Chat Graph 的「打开并定位」：TSP 消息加载好后按原文找到那一轮，滚过去并闪一下。
+  useEffect(() => {
+    const attempt = () => {
+      if (messages.length === 0) return;
+      const needle = pendingMessageFocus(taskId);
+      if (needle === null) return;
+      const index = messages.findIndex(
+        (message) =>
+          message.text.trim() === needle || message.text.trim().startsWith(needle) || message.text.includes(needle),
+      );
+      clearMessageFocus(taskId);
+      if (index >= 0) jumpRef.current(index);
+    };
+    const off = onMessageFocusRequest((id) => {
+      if (id === taskId) attempt();
+    });
+    attempt();
+    return off;
+  }, [messages, taskId]);
 
   // 上一轮 / 下一轮、命令面板"对话大纲"。设置页盖着（parked）时不翻页；大纲照开（命令面板先切回对话页）。
   useEffect(

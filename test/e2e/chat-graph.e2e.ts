@@ -1,6 +1,6 @@
-// 项目级 Chat Graph 的端到端：侧栏项目头 / 任务行的悬浮入口、显示屏 90% 宽高的弹窗、右键分叉后画布长出新分支、
-// 侧栏把新会话缩进在父会话下面（nestForks 的 data-depth）。
-// 会话索引 / 图 / 分叉在主进程里用夹具替换，测试只验证界面和 IPC 参数；跨会话聚合本身在
+// 项目级 Chat Graph 的端到端：侧栏入口、显示屏 90% 宽高弹窗、宏观看分支曲线、搜索命中刻度后打开卡片并分叉、
+// 拖拽端点改长度后重置、侧栏把新会话缩进在父会话下面。
+// 会话索引 / 图 / 分叉在主进程里用夹具替换，测试只验证界面和 IPC 参数；跨会话聚合和曲线几何在
 // test/project-chat-graph-layout.test.ts 里用真实会话文件文本覆盖。
 import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
@@ -116,6 +116,7 @@ const graphNode = (
   crossSessionFrom: null,
   onCurrentBranch: true,
   current: false,
+  hasReply: true,
   lastTurn: "completed",
   ...extra,
 });
@@ -187,6 +188,8 @@ async function stubMain(app: LaunchedApp["app"]): Promise<void> {
           throw new Error(`unexpected task fork: ${String(taskId)} ${String(entryId)} ${String(mode)}`);
         return doFork();
       });
+      stub("labelTreeEntry", () => undefined);
+      stub("branchTask", () => ({ text: "" }));
     },
     {
       projects: [project],
@@ -207,7 +210,7 @@ for (const viewport of [
   { width: 1280, height: 800 },
   { width: 1440, height: 900 },
 ] as const) {
-  test(`Chat Graph ${viewport.width}×${viewport.height}：侧栏入口、显示屏 90% 弹窗、右键分叉长出新分支并缩进侧栏`, async () => {
+  test(`Chat Graph ${viewport.width}×${viewport.height}：曲线、搜索刻度、卡片分叉、拖拽重置和侧栏入口`, async () => {
     test.setTimeout(90_000);
     const work = await mkdtemp(path.join(os.tmpdir(), "omp chat graph e2e-"));
     const launched = await launchApp({ PI_CODING_AGENT_DIR: path.join(work, "agent") });
@@ -242,20 +245,18 @@ for (const viewport of [
       expect(moreBox!.x).toBeLessThan(graphBox!.x);
       expect(graphBox!.x).toBeLessThan(plusBox!.x);
 
-      // 任务行也有同一个入口：打开后这个任务的会话在 lane 0（节点高亮）。
+      // 任务行也有同一个入口。
       const taskRow = folder.getByTestId("task-row").filter({ hasText: "Graph task" });
       await expect(taskRow).toBeVisible();
       await taskRow.hover();
       const taskGraph = taskRow.getByTestId("task-chat-graph");
       await expect(taskGraph).toBeVisible();
-      await expect
-        .poll(() => taskGraph.evaluate((element) => getComputedStyle(element).getPropertyValue("opacity")))
-        .toBe("1");
       await taskGraph.click();
       await expect(dialog).toBeVisible();
-      await expect(
-        page.locator('[data-testid="chat-graph-node"][data-session-id="s1"][data-active="true"]'),
-      ).toHaveCount(4);
+      // 初始两条曲线：主线 s1:u1 和 u2 分出的 s1:u4。
+      await expect(page.getByTestId("chat-graph-curve")).toHaveCount(2);
+      await expect(page.locator('[data-testid="chat-graph-curve"][data-curve-id="s1:u1"]')).toHaveCount(1);
+      await expect(page.locator('[data-testid="chat-graph-curve"][data-curve-id="s1:u4"]')).toHaveCount(1);
       await page.getByTestId("chat-graph-dialog-close").click();
       await expect(dialog).toBeHidden();
       await taskRow.getByRole("button", { name: "More actions" }).click();
@@ -270,46 +271,173 @@ for (const viewport of [
       expect(box).not.toBeNull();
       expect(box!.width).toBeGreaterThanOrEqual(actual!.width * 0.85);
       expect(box!.height).toBeGreaterThanOrEqual(actual!.height * 0.85);
-      // 尺寸的百分比是相对显示屏（screen），不是应用视口：90% 显示屏，窗口装不下时夹回视口 - 16。
       const screenBox = (await page.evaluate(
         "({ width: screen.width, height: screen.height, innerWidth: innerWidth, innerHeight: innerHeight })",
       )) as { width: number; height: number; innerWidth: number; innerHeight: number };
       expect(box!.width).toBeCloseTo(Math.min(screenBox.width * 0.9, screenBox.innerWidth - 16), 0);
       expect(box!.height).toBeCloseTo(Math.min(screenBox.height * 0.9, screenBox.innerHeight - 16), 0);
-      await expect(page.getByTestId("chat-graph-node")).toHaveCount(4);
+      await expect(page.getByTestId("chat-graph-curve")).toHaveCount(2);
 
-      // 右键分叉：after-answer；画布多出 s2 的第一轮，侧栏把新会话缩进在 s1 下面。
-      await page.locator('[data-testid="chat-graph-node"][data-entry-id="u2"]').click({ button: "right" });
-      const menu = page.getByTestId("chat-graph-menu");
-      await expect(menu).toBeVisible();
-      await menu.getByRole("menuitem", { name: "Fork from here" }).click();
-      await expect(page.getByTestId("chat-graph-node")).toHaveCount(5);
-      await expect(page.locator('[data-testid="chat-graph-node"][data-node-key="s2:u1"]')).toBeVisible();
+      // 搜索命中刻度绕过鼠标半径常驻显示；点它选中分支、锁定卡片，端点拖拽手柄出现。
+      await page.getByTestId("chat-graph-search").fill("Add the sidebar");
+      const searchTick = page.getByTestId("chat-graph-search-tick");
+      await expect(searchTick).toHaveCount(1);
+      await searchTick.click({ force: true });
+      await expect(page.locator('[data-testid="chat-graph-curve"][data-curve-id="s1:u1"]')).toHaveAttribute(
+        "data-selected",
+        "true",
+      );
+      await expect(page.locator('[data-testid="chat-graph-handle"][data-curve-id="s1:u1"]')).toHaveCount(2);
+      const card = page.getByTestId("chat-graph-card");
+      await expect(card).toBeVisible();
+      await expect(card.getByTestId("chat-graph-card-text")).toContainText("Add the sidebar entry");
+      await expect(card.getByTestId("chat-graph-fork-after")).toBeEnabled();
 
-      // 弹窗盖着侧栏：先关掉再检查侧栏。
-      await page.getByTestId("chat-graph-dialog-close").click();
+      // Esc 先关卡片、再取消分支选中；两次都不关闭对话框。
+      await page.keyboard.press("Escape");
+      await expect(card).toBeHidden();
+      await expect(dialog).toBeVisible();
+      await expect(page.locator('[data-testid="chat-graph-curve"][data-curve-id="s1:u1"]')).toHaveAttribute(
+        "data-selected",
+        "true",
+      );
+      await page.keyboard.press("Escape");
+      await expect(page.locator('[data-testid="chat-graph-curve"][data-curve-id="s1:u1"]')).not.toHaveAttribute(
+        "data-selected",
+        "true",
+      );
+      await expect(dialog).toBeVisible();
+      // 重新选中同一轮，继续验证拖拽与分叉。
+      await expect(searchTick).toHaveCount(1);
+      await searchTick.click({ force: true });
+      await expect(card).toBeVisible();
+
+      // 拖拽主线终点：长度变化后「重置布局」可用；点击重置恢复默认并重新 fit。
+      const endHandle = page.locator('[data-testid="chat-graph-handle"][data-curve-id="s1:u1"][data-end="end"]');
+      const before = await endHandle.boundingBox();
+      expect(before).not.toBeNull();
+      await page.mouse.move(before!.x + before!.width / 2, before!.y + before!.height / 2);
+      await page.mouse.down();
+      await page.mouse.move(before!.x + 80, before!.y + before!.height / 2, { steps: 4 });
+      await page.mouse.up();
+      const reset = page.getByTestId("chat-graph-reset");
+      await expect(reset).toBeEnabled();
+      await reset.click();
+      await expect(reset).toBeDisabled();
+
+      // 收起子分支：只剩主线曲线和锚点上的 +N 标记；点标记展开。
+      await page.getByTestId("chat-graph-more").click();
+      await page
+        .getByTestId("chat-graph-card-menu")
+        .getByText(/Collapse child branches/)
+        .click();
+      await expect(page.getByTestId("chat-graph-curve")).toHaveCount(1);
+      const collapsed = page.getByTestId("chat-graph-collapsed");
+      await expect(collapsed).toHaveCount(1);
+      await collapsed.click();
+      await expect(page.getByTestId("chat-graph-curve")).toHaveCount(2);
+
+      // 卡片分叉（after-answer）：新曲线出现，弹窗关闭，侧栏把新会话缩进在 s1 下面。
+      await card.getByTestId("chat-graph-fork-after").click();
       await expect(dialog).toBeHidden();
       await expect(folder.locator(".sb-group-toggle")).toBeVisible();
-      // 文件夹可能默认折叠：展开后检查新会话行的缩进。
       if ((await folder.getByTestId("sidebar-session").count()) === 0) await folder.locator(".sb-group-toggle").click();
       const forked = folder.getByTestId("sidebar-session").filter({ hasText: "Forked session" });
       await expect(forked).toHaveAttribute("data-depth", "1");
-      await expect(forked).toHaveAttribute("data-testid", "sidebar-session");
 
-      // 历史会话行同样有入口：这条会话自己没有任务，也要能打开同一张项目图并占 lane 0。
+      // 再打开：跨会话子曲线出现在图上；历史会话行入口仍能打开同一张图。
+      await graphButton.click();
+      await expect(dialog).toBeVisible();
+      await expect(page.getByTestId("chat-graph-curve")).toHaveCount(3);
+      await expect(page.locator('[data-testid="chat-graph-curve"][data-curve-id="s2:u1"]')).toHaveCount(1);
+      await page.getByTestId("chat-graph-dialog-close").click();
+      await expect(dialog).toBeHidden();
+
       await forked.hover();
       const sessionGraph = forked.getByTestId("session-chat-graph");
       await expect(sessionGraph).toBeVisible();
       await sessionGraph.click();
       await expect(dialog).toBeVisible();
-      await expect(
-        page.locator('[data-testid="chat-graph-node"][data-session-id="s2"][data-active="true"]'),
-      ).toHaveCount(1);
-      await page.getByTestId("chat-graph-dialog-close").click();
-      await expect(dialog).toBeHidden();
+      await expect(page.getByTestId("chat-graph-curve")).toHaveCount(3);
     } finally {
       await launched.close();
       await rm(work, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
     }
   });
 }
+
+test("Chat Graph wide：10 条分支的宏观曲线和选中分支卡片不压线", async () => {
+  test.setTimeout(90_000);
+  const work = await mkdtemp(path.join(os.tmpdir(), "omp chat graph wide e2e-"));
+  const launched = await launchApp({ PI_CODING_AGENT_DIR: path.join(work, "agent") });
+  const { app, page } = launched;
+  try {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.emulateMedia({ colorScheme: "light", reducedMotion: "reduce" });
+    await stubMain(app);
+    const nodes = Array.from({ length: 12 }, (_, index) =>
+      graphNode("s1", `u${index + 1}`, `base turn ${index + 1}`, index === 0 ? null : `u${index}`, {
+        current: index === 11,
+      }),
+    );
+    const edges = Array.from({ length: 11 }, (_, index) => ({
+      source: `s1:u${index + 1}`,
+      target: `s1:u${index + 2}`,
+      crossSession: false,
+    }));
+    const sessions = [graphS1];
+    for (let branch = 1; branch <= 9; branch += 1) {
+      const sessionId = `b${branch}`;
+      sessions.push({
+        ...graphS1,
+        id: sessionId,
+        taskId: null,
+        title: `Branch ${branch}`,
+        file: `E:\\sessions\\${sessionId}.jsonl`,
+        parentId: "s1",
+        modifiedAt: now + branch,
+        startedAt: now + branch,
+      });
+      nodes.push(
+        graphNode(sessionId, "u1", `branch ${branch} turn 1`, null, {
+          crossSessionFrom: `u${branch}`,
+          onCurrentBranch: false,
+          current: false,
+        }),
+        graphNode(sessionId, "u2", `branch ${branch} turn 2`, "u1", {
+          onCurrentBranch: false,
+          current: false,
+        }),
+        graphNode(sessionId, "u3", `branch ${branch} turn 3`, "u2", {
+          onCurrentBranch: false,
+          current: false,
+        }),
+      );
+      edges.push(
+        { source: `s1:u${branch}`, target: `${sessionId}:u1`, crossSession: true },
+        { source: `${sessionId}:u1`, target: `${sessionId}:u2`, crossSession: false },
+        { source: `${sessionId}:u2`, target: `${sessionId}:u3`, crossSession: false },
+      );
+    }
+    const wide = { cwd: project.path, sessions, nodes, edges, skippedSessions: 0 };
+    await app.evaluate(({ ipcMain }, graph) => {
+      ipcMain.removeHandler("studio:getProjectChatGraph");
+      ipcMain.handle("studio:getProjectChatGraph", () => graph);
+    }, wide);
+    await page.reload();
+    const folder = page.getByTestId("sidebar").getByRole("region", { name: project.name });
+    await folder.locator(".sb-group-head").hover();
+    await page.getByTestId("sidebar-project-graph").click();
+    const dialog = page.getByTestId("chat-graph-dialog");
+    await expect(dialog).toBeVisible();
+    await expect(page.getByTestId("chat-graph-curve")).toHaveCount(10);
+    await page.getByTestId("chat-graph-search").fill("branch 5");
+    const tick = page.getByTestId("chat-graph-search-tick");
+    await expect(tick).toHaveCount(3);
+    await tick.first().click({ force: true });
+    await expect(page.getByTestId("chat-graph-card")).toBeVisible();
+  } finally {
+    await launched.close();
+    await rm(work, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  }
+});

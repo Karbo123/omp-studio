@@ -37,6 +37,8 @@ interface BuiltSession {
   users: SessionTreeNode[];
   /** 用户消息条目的原始内容（时间戳、完整文字）；只留用户节点，不占整份会话的内存。 */
   rawById: Map<string, Record<string, unknown>>;
+  /** 条目 id → 子条目 id；判断一轮有没有助手回复。 */
+  childrenByParent: Map<string, string[]>;
   userIds: Set<string>;
 }
 
@@ -56,6 +58,29 @@ function timestampOf(raw: Record<string, unknown> | undefined): number | null {
   if (typeof value !== "string") return null;
   const time = Date.parse(value);
   return Number.isNaN(time) ? null : time;
+}
+
+/** 这一轮用户消息到下一条用户消息之间有没有助手回复；分叉里任一分支有回复就算有。 */
+function hasAssistantReply(
+  startId: string,
+  childrenByParent: ReadonlyMap<string, readonly string[]>,
+  rawById: ReadonlyMap<string, Record<string, unknown>>,
+): boolean {
+  const stack = [...(childrenByParent.get(startId) ?? [])];
+  const seen = new Set<string>();
+  while (stack.length > 0) {
+    const id = stack.pop();
+    if (id === undefined || seen.has(id)) continue;
+    seen.add(id);
+    const raw = rawById.get(id);
+    const message = raw?.["message"];
+    const role =
+      typeof message === "object" && message !== null ? (message as Record<string, unknown>)["role"] : undefined;
+    if (role === "user") continue;
+    if (role === "assistant") return true;
+    stack.push(...(childrenByParent.get(id) ?? []));
+  }
+  return false;
 }
 
 /** 最近的上一条用户消息（跳过压缩点、分支摘要，并防环）；找不到为 null。 */
@@ -121,8 +146,14 @@ export async function buildProjectChatGraph(
       const users = tree.filter((node) => node.kind === "user");
       if (users.length === 0) return null;
       const rawById = new Map<string, Record<string, unknown>>();
+      const childrenByParent = new Map<string, string[]>();
       for (const entry of entries) {
         if (entry.raw["type"] === "message" && typeof entry.raw["id"] === "string") rawById.set(entry.id, entry.raw);
+        if (entry.parentId !== null) {
+          const children = childrenByParent.get(entry.parentId);
+          if (children === undefined) childrenByParent.set(entry.parentId, [entry.id]);
+          else children.push(entry.id);
+        }
       }
       return {
         session,
@@ -132,6 +163,7 @@ export async function buildProjectChatGraph(
         tree,
         users,
         rawById,
+        childrenByParent,
         userIds: new Set(users.map((node) => node.entryId)),
       };
     } catch {
@@ -214,6 +246,7 @@ export async function buildProjectChatGraph(
         crossSessionFrom: crossFrom !== null && user === entry.users[0] ? crossFrom : null,
         onCurrentBranch: user.onCurrentBranch,
         current: user.current,
+        hasReply: hasAssistantReply(user.entryId, entry.childrenByParent, entry.rawById),
         lastTurn: entry.session.lastTurn,
       });
     }
