@@ -1,0 +1,259 @@
+/* 项目会话图（Chat Graph）：显示屏 90% 宽高的独立对话框。外壳复用 ui/Dialog，这里只覆写尺寸和正文排版；
+   画布是 React Flow，节点 / 连线样式和会话树的分支图同一套读法（一条分支一条 lane，线按分支上色）。 */
+/* 尺寸 = 显示屏的 90%（Dialog 内联写入 --chat-graph-screen-*）；窗口比显示屏小时夹回视口，四周各留 8px。 */
+.ui-dialog.chat-graph-dialog[data-size] {
+  --chat-graph-w: min(calc(var(--chat-graph-screen-w, 100vw) * 0.9), calc(100vw - var(--space-4)));
+  --chat-graph-h: min(calc(var(--chat-graph-screen-h, 100vh) * 0.9), calc(100vh - var(--space-4)));
+  --dialog-w: var(--chat-graph-w);
+  width: var(--chat-graph-w);
+  max-width: var(--chat-graph-w);
+  height: var(--chat-graph-h);
+  max-height: var(--chat-graph-h);
+}
+.chat-graph-dialog .ui-dialog-body {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 0;
+  min-height: 0;
+  padding: var(--space-3) var(--space-4) var(--space-4);
+  overflow: hidden;
+}
+.chat-graph-body {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-height: 0;
+}
+
+/* ── 工具栏 ── */
+.chat-graph-toolbar {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-2);
+  padding-bottom: var(--space-3);
+}
+.chat-graph-toolbar .chat-graph-search {
+  flex: 1 1 auto;
+  min-width: 0;
+  max-width: 420px;
+}
+.chat-graph-toolbar .ui-btn {
+  flex: none;
+}
+
+/* ── 画布 ── */
+.chat-graph-canvas {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: hidden;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  background: var(--bg-sunken);
+}
+.chat-graph-canvas .react-flow {
+  height: 100%;
+}
+.chat-graph-canvas .react-flow__pane {
+  cursor: grab;
+}
+.chat-graph-canvas .react-flow__pane.dragging {
+  cursor: grabbing;
+}
+/* 连接点只给线定位，不画。 */
+.chat-graph-canvas .react-flow__handle {
+  width: 1px;
+  height: 1px;
+  min-width: 0;
+  min-height: 0;
+  border: 0;
+  opacity: 0;
+  background: transparent;
+}
+.chat-graph-canvas .react-flow__edge-path {
+  stroke-linecap: round;
+}
+
+/* ── 节点 ── */
+.chat-graph-node {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  width: 100%;
+  height: 100%;
+  padding: 0 var(--space-2);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  background: var(--bg-overlay);
+  color: var(--text-2);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
+  user-select: none;
+  transition:
+    border-color var(--dur-fast) var(--ease-out),
+    background-color var(--dur-fast) var(--ease-out),
+    opacity var(--dur-fast) var(--ease-out);
+}
+.chat-graph-node[data-branch="true"] {
+  color: var(--text);
+}
+/* 当前选中任务所在的会话：强调色边框 + 淡底，和会话树里的选中节点一个意思。 */
+.chat-graph-node[data-active="true"] {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+/* 搜索不匹配：淡掉但还能点，分支形状还能看。 */
+.chat-graph-node[data-match="false"] {
+  opacity: 0.3;
+}
+/* 收起的分叉点：虚线框，右边按钮写 +N。 */
+.chat-graph-node[data-collapsed="true"] {
+  border-style: dashed;
+}
+.chat-graph-turn {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border: 2px solid var(--lane);
+  border-radius: 50%;
+  color: var(--text-2);
+  font-size: 10px;
+  font-weight: var(--fw-medium);
+  font-variant-numeric: tabular-nums;
+}
+.chat-graph-node[data-lane="1"] {
+  --lane: var(--chart-1);
+}
+.chat-graph-node[data-lane="2"] {
+  --lane: var(--chart-2);
+}
+.chat-graph-node[data-lane="3"] {
+  --lane: var(--chart-3);
+}
+.chat-graph-node[data-lane="4"] {
+  --lane: var(--chart-4);
+}
+.chat-graph-node[data-lane="5"] {
+  --lane: var(--chart-5);
+}
+.chat-graph-node[data-lane="6"] {
+  --lane: var(--chart-6);
+}
+.chat-graph-node[data-current="true"] .chat-graph-turn {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: var(--text-on-accent);
+}
+.chat-graph-main {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: var(--space-1);
+  min-width: 0;
+}
+.chat-graph-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.chat-graph-label {
+  flex: none;
+  max-width: 56px;
+  overflow: hidden;
+  padding: 0 var(--space-1);
+  border-radius: var(--radius-pill);
+  background: var(--bg-active);
+  color: var(--text-3);
+  font-size: 10px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* 会话最后一轮的结果：小圆点，颜色和侧栏状态图标同一组。 */
+.chat-graph-dot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--text-3);
+}
+.chat-graph-dot[data-status="completed"] {
+  background: var(--st-done);
+}
+.chat-graph-dot[data-status="error"] {
+  background: var(--st-error);
+}
+.chat-graph-dot[data-status="pending"] {
+  background: var(--st-waiting);
+}
+.chat-graph-dot[data-status="interrupted"],
+.chat-graph-dot[data-status="aborted"] {
+  background: var(--text-3);
+}
+/* 分叉点的收起 / 展开按钮：悬停节点或已收起时出现。 */
+.chat-graph-toggle {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm, 4px);
+  background: var(--bg-overlay);
+  color: var(--text-3);
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity var(--dur-fast) var(--ease-out);
+}
+.chat-graph-node:hover .chat-graph-toggle,
+.chat-graph-node[data-collapsed="true"] .chat-graph-toggle {
+  opacity: 1;
+}
+.chat-graph-toggle:hover {
+  border-color: var(--border-strong);
+  color: var(--text);
+}
+
+/* ── 提示行 / 空状态 ── */
+.chat-graph-hint {
+  display: flex;
+  flex: none;
+  gap: var(--space-3);
+  align-items: baseline;
+  min-height: var(--lh-sm);
+  margin: 0;
+  padding-top: var(--space-2);
+  color: var(--text-3);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
+}
+.chat-graph-hint-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.chat-graph-skipped {
+  flex: none;
+  color: var(--st-waiting);
+}
+.chat-graph-note {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2);
+  margin: 0;
+  color: var(--text-3);
+  font-size: var(--fs-sm);
+}

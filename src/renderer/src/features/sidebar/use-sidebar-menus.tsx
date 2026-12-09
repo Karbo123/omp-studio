@@ -23,9 +23,11 @@ interface MenusOptions {
   t: TFunction;
   selectedTaskId: TaskId | null;
   onRename(task: TaskState): void;
+  /** 从任务菜单打开项目级 Chat Graph。 */
+  onOpenChatGraph(task: TaskState): void;
 }
 
-export function useSidebarMenus({ t, selectedTaskId, onRename }: MenusOptions): {
+export function useSidebarMenus({ t, selectedTaskId, onRename, onOpenChatGraph }: MenusOptions): {
   menu: ReactNode;
   openTaskMenu(task: TaskState, anchor: MenuAnchor): void;
   openSessionMenu(session: SessionSummary, anchor: MenuAnchor): void;
@@ -44,6 +46,7 @@ export function useSidebarMenus({ t, selectedTaskId, onRename }: MenusOptions): 
         pinned: isTaskPinned(task.id),
         selectedTaskId,
         onRename: () => onRename(task),
+        onOpenChatGraph: () => onOpenChatGraph(task),
       }),
     });
 

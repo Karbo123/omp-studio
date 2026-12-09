@@ -5,6 +5,8 @@ import type { SessionSummary, TaskId } from "../../../../shared/ipc.ts";
 import { sessionTitle, type ForkInfo, type SidebarItem } from "../../../../shared/ui/sidebar-model.ts";
 import { formatTaskTime } from "../../../../shared/ui/task-time.ts";
 import { selectTask } from "../../store/index.ts";
+import { Branch } from "../../icons.tsx";
+import { IconButton } from "../../ui/controls.tsx";
 import { reportError } from "../../ui/errors.ts";
 import { refreshProjects } from "./projects-store.ts";
 import { SessionStatusDot } from "./StatusDot.tsx";
@@ -38,6 +40,7 @@ const SessionRow = memo(function SessionRow({ session, tabStop, depth, pinned, f
     <div
       className="sb-row"
       data-flip-key={session.id}
+      data-graph=""
       data-testid="sidebar-session"
       {...depthProps(depth)}
       onContextMenu={(event) => {
@@ -74,6 +77,18 @@ const SessionRow = memo(function SessionRow({ session, tabStop, depth, pinned, f
         <span className="sb-row-tail">{time}</span>
       </button>
       <ForkToggle navId={navId} forks={forks} tabStop={tabStop} rows={rows} />
+      <IconButton
+        className="sb-row-graph"
+        label={t("sidebar.chatGraph")}
+        tabIndex={-1}
+        testId="session-chat-graph"
+        onClick={(event) => {
+          event.stopPropagation();
+          rows.onOpenChatGraphSession(session);
+        }}
+      >
+        <Branch size={14} />
+      </IconButton>
     </div>
   );
 });

@@ -45,6 +45,8 @@ export function buildTaskMenu(options: {
   pinned: boolean;
   selectedTaskId: TaskId | null;
   onRename(): void;
+  /** 打开这个任务所属项目的 Chat Graph（任务会话在 lane 0）。 */
+  onOpenChatGraph(): void;
 }): MenuEntry[] {
   const { t, task } = options;
   const taskId = task.id;
@@ -80,6 +82,13 @@ export function buildTaskMenu(options: {
           if (taskId !== options.selectedTaskId) await selectTask(taskId);
           openSessionTree(taskId);
         }),
+    },
+    {
+      id: "chatGraph",
+      label: t("sidebar.chatGraph"),
+      icon: <Branch />,
+      testId: "task-menu-chat-graph",
+      onSelect: options.onOpenChatGraph,
     },
     {
       id: "trace",

@@ -17,6 +17,7 @@ import { getVisibleTaskIds } from "../features/sidebar/visible-order-store.ts";
 import { Composer } from "../features/composer/index.ts";
 import { BtwPanel } from "../features/btw/index.ts";
 import { SessionTreePanel } from "../features/conversation/index.ts";
+import { ChatGraphHost } from "../features/chat-graph/ChatGraphDialog.tsx";
 import { releaseTspDocument, TspView, ZoomHost } from "../features/tsp/index.ts";
 import { NoticeLayer } from "../features/dialogs/index.ts";
 import { DropOverlay, EmptyState, startDraft } from "../features/empty/index.ts";
@@ -580,6 +581,7 @@ export function App() {
       </div>
       {aboutKey !== null && <AboutDialog key={aboutKey} onExited={() => about.closed(aboutKey)} />}
       <DropOverlay />
+      <ChatGraphHost />
       <EditMenu />
       <ReviewHost />
       <GitDialogHost />

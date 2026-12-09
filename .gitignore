@@ -13,6 +13,10 @@ out/
 .worktrees/
 /release/
 /release-fixed/
+/release-graph/
+/release-graph-90/
+/release-graph-task/
+/release-graph-rows/
 *.tsbuildinfo
 
 # e2e 失败时 Playwright 写的现场（error-context.md 等）

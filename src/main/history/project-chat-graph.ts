@@ -1,0 +1,227 @@
+// 项目级 Chat Graph：把一个文件夹下所有未归档会话拼成一张跨会话的分叉图。
+// 每个节点是一条用户消息轮次（用户提问 + 它后面的工具调用和 AI 回答，直到下一条用户消息之前）；压缩点 / 分支摘要是树里的分隔节点，
+// 不单独画，它们所属的轮次仍然是最靠近的那条用户消息。跨会话连边只读会话头的 `parentSession`（omp 整会话分叉写父会话 id，
+// 从某条消息回溯出的新文件写父会话文件路径），不解析 omp 的 RPC，也不写 ~/.omp。
+// 单个会话文件坏掉时跳过（计入 skippedSessions），其余会话照常返回；会话图只是只读视图，失败不该让侧栏入口整个不可用。
+import path from "node:path";
+import type {
+  ProjectChatGraphEdge,
+  ProjectChatGraphNode,
+  ProjectChatGraphSession,
+  ProjectChatGraphView,
+  SessionTreeNode,
+  TaskId,
+} from "../../shared/ipc.ts";
+import { pathKey } from "../tasks/task-registry.ts";
+import { buildTreeFromEntries, type SessionEntry } from "../tsp/session-tree-file.ts";
+import type { IndexedSession } from "./session-index.ts";
+import type { SessionLink } from "./session-summaries.ts";
+
+/** 读会话文件的函数（主进程传缓存读取器；单测可以直接给内存里的条目）。 */
+export type ReadSessionEntries = (file: string) => Promise<readonly SessionEntry[]>;
+
+export interface ProjectChatGraphDeps {
+  /** 会话索引（`SessionIndex.scan().sessions`），通常是整个 agent 目录的。 */
+  sessions: readonly IndexedSession[];
+  /** 任务池的会话链接（任务行、已归档、回溯时离开的文件）。 */
+  links: readonly SessionLink[];
+  readEntries: ReadSessionEntries;
+}
+
+interface BuiltSession {
+  session: IndexedSession;
+  parent: BuiltSession | null;
+  taskId: TaskId | null;
+  startedAt: number | null;
+  tree: SessionTreeNode[];
+  users: SessionTreeNode[];
+  /** 用户消息条目的原始内容（时间戳、完整文字）；只留用户节点，不占整份会话的内存。 */
+  rawById: Map<string, Record<string, unknown>>;
+  userIds: Set<string>;
+}
+
+const sessionStartPattern = /(\d{4}-\d{2}-\d{2})T(\d{2})-(\d{2})-(\d{2})-(\d{3})Z/;
+const readConcurrency = 8;
+
+/** 会话文件的创建时间在文件名里：`2026-12-09T09-49-08-343Z_<id>.jsonl`；认不出为 null。 */
+function sessionStartedAt(file: string): number | null {
+  const match = sessionStartPattern.exec(path.basename(file));
+  if (match === null) return null;
+  const time = Date.parse(`${match[1]}T${match[2]}:${match[3]}:${match[4]}.${match[5]}Z`);
+  return Number.isNaN(time) ? null : time;
+}
+
+function timestampOf(raw: Record<string, unknown> | undefined): number | null {
+  const value = raw?.["timestamp"];
+  if (typeof value !== "string") return null;
+  const time = Date.parse(value);
+  return Number.isNaN(time) ? null : time;
+}
+
+/** 最近的上一条用户消息（跳过压缩点、分支摘要，并防环）；找不到为 null。 */
+function userParent(node: SessionTreeNode, byId: ReadonlyMap<string, SessionTreeNode>): string | null {
+  const seen = new Set<string>();
+  let parent = node.parent;
+  while (parent !== null && !seen.has(parent)) {
+    seen.add(parent);
+    const ancestor = byId.get(parent);
+    if (ancestor === undefined) return null;
+    if (ancestor.kind === "user") return ancestor.entryId;
+    parent = ancestor.parent;
+  }
+  return null;
+}
+
+const nodeKey = (sessionId: string, entryId: string): string => `${sessionId}:${entryId}`;
+
+async function mapLimit<T, R>(items: readonly T[], limit: number, fn: (item: T) => Promise<R>): Promise<R[]> {
+  const results = Array.from({ length: items.length }) as R[];
+  let next = 0;
+  const workers = Array.from({ length: Math.min(limit, items.length) }, async () => {
+    for (;;) {
+      const index = next++;
+      const item = items[index];
+      if (item === undefined) return;
+      results[index] = await fn(item);
+    }
+  });
+  await Promise.all(workers);
+  return results;
+}
+
+/**
+ * 会话索引 + 条目读取 → 项目会话图。`projectCwd` 必须和会话头里的 cwd 完全一致（大小写、分隔符按 pathKey 归一）。
+ * 已归档任务、任务回溯离开的旧文件不画（和侧栏的会话列表同一口径）；没有用户消息的会话不出现在结果里。
+ */
+export async function buildProjectChatGraph(
+  projectCwd: string,
+  deps: ProjectChatGraphDeps,
+): Promise<ProjectChatGraphView> {
+  const wanted = pathKey(projectCwd);
+  const linkByFile = new Map<string, SessionLink>();
+  for (const link of deps.links) {
+    if (link.sessionFile !== null) linkByFile.set(pathKey(link.sessionFile), link);
+  }
+  const left = new Set(deps.links.flatMap((link) => (link.leftSessionFiles ?? []).map((file) => pathKey(file))));
+
+  let skippedSessions = 0;
+  const candidates = deps.sessions.filter((session) => {
+    if (pathKey(session.cwd) !== wanted) return false;
+    const fileKey = pathKey(session.file);
+    // 已归档任务不画；任务回溯时离开的旧文件也不画（同一个任务的过去，侧栏同样不列）。
+    if (linkByFile.get(fileKey)?.archived === true) return false;
+    if (left.has(fileKey) && !linkByFile.has(fileKey)) return false;
+    return true;
+  });
+
+  const built = await mapLimit(candidates, readConcurrency, async (session): Promise<BuiltSession | null> => {
+    try {
+      const entries = await deps.readEntries(session.file);
+      const tree = buildTreeFromEntries(entries);
+      const users = tree.filter((node) => node.kind === "user");
+      if (users.length === 0) return null;
+      const rawById = new Map<string, Record<string, unknown>>();
+      for (const entry of entries) {
+        if (entry.raw["type"] === "message" && typeof entry.raw["id"] === "string") rawById.set(entry.id, entry.raw);
+      }
+      return {
+        session,
+        parent: null,
+        taskId: linkByFile.get(pathKey(session.file))?.id ?? null,
+        startedAt: sessionStartedAt(session.file),
+        tree,
+        users,
+        rawById,
+        userIds: new Set(users.map((node) => node.entryId)),
+      };
+    } catch {
+      skippedSessions += 1;
+      return null;
+    }
+  });
+
+  const withNodes = built.filter((session): session is BuiltSession => session !== null);
+  const byId = new Map(withNodes.map((session) => [session.session.id, session]));
+  const byFile = new Map(withNodes.map((session) => [pathKey(session.session.file), session]));
+  for (const session of withNodes) {
+    const parent = session.session.parent;
+    if (parent === null) continue;
+    const found = byId.get(parent) ?? byFile.get(pathKey(parent)) ?? null;
+    session.parent = found === session ? null : found;
+  }
+
+  /** 子会话第一轮连到父会话的哪个用户节点：父会话文件路径（回溯出的新文件）优先用两份文件共有的最后一条用户消息。 */
+  const forkSource = (session: BuiltSession): string | null => {
+    const parent = session.parent;
+    if (parent === null) return null;
+    const source = session.session.parent;
+    if (source !== null && (source.includes("/") || source.includes("\\") || source.endsWith(".jsonl"))) {
+      // 回溯出的新文件只保留到分叉点，但之后可能又长出新消息：从后往前找第一条仍出现在父会话里的用户消息。
+      for (let index = session.users.length - 1; index >= 0; index -= 1) {
+        const entry = session.users[index];
+        if (entry !== undefined && parent.userIds.has(entry.entryId)) return entry.entryId;
+      }
+    }
+    const cutoff = session.startedAt;
+    let fallback: string | null = null;
+    for (const node of parent.users) {
+      const time = timestampOf(parent.rawById.get(node.entryId));
+      if (cutoff !== null && time !== null && time > cutoff) continue;
+      fallback = node.entryId;
+    }
+    return fallback ?? parent.users.at(-1)?.entryId ?? null;
+  };
+
+  const sessions: ProjectChatGraphSession[] = [];
+  const nodes: ProjectChatGraphNode[] = [];
+  const edges: ProjectChatGraphEdge[] = [];
+  const edgeKeys = new Set<string>();
+
+  const addEdge = (source: string, target: string, crossSession: boolean): void => {
+    const key = `${source}>${target}`;
+    if (edgeKeys.has(key)) return;
+    edgeKeys.add(key);
+    edges.push({ source, target, crossSession });
+  };
+
+  for (const entry of withNodes) {
+    const crossFrom = forkSource(entry);
+    sessions.push({
+      id: entry.session.id,
+      taskId: entry.taskId,
+      title: entry.session.title,
+      file: entry.session.file,
+      cwd: entry.session.cwd,
+      modifiedAt: entry.session.modifiedAt,
+      startedAt: entry.startedAt,
+      parentId: entry.parent?.session.id ?? null,
+      lastTurn: entry.session.lastTurn,
+    });
+    const byEntry = new Map(entry.tree.map((node) => [node.entryId, node]));
+    for (const user of entry.users) {
+      const parentEntryId = userParent(user, byEntry);
+      const key = nodeKey(entry.session.id, user.entryId);
+      if (parentEntryId !== null) addEdge(nodeKey(entry.session.id, parentEntryId), key, false);
+      nodes.push({
+        nodeKey: key,
+        sessionId: entry.session.id,
+        taskId: entry.taskId,
+        entryId: user.entryId,
+        timestamp: timestampOf(entry.rawById.get(user.entryId)),
+        text: user.text,
+        label: user.label ?? null,
+        parentEntryId,
+        crossSessionFrom: crossFrom !== null && user === entry.users[0] ? crossFrom : null,
+        onCurrentBranch: user.onCurrentBranch,
+        current: user.current,
+        lastTurn: entry.session.lastTurn,
+      });
+    }
+    const first = entry.users[0];
+    if (crossFrom !== null && entry.parent !== null && first !== undefined) {
+      addEdge(nodeKey(entry.parent.session.id, crossFrom), nodeKey(entry.session.id, first.entryId), true);
+    }
+  }
+
+  return { cwd: projectCwd, sessions, nodes, edges, skippedSessions };
+}
