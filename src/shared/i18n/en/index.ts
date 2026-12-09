@@ -48,6 +48,7 @@ import { toggles } from "./toggles.ts";
 import { integrations } from "./integrations.ts";
 import { sessionInfo } from "./session-info.ts";
 import { agents } from "./agents.ts";
+import { workflows } from "./workflows.ts";
 import { browser } from "./browser.ts";
 import { board } from "./board.ts";
 import { modes } from "./modes.ts";
@@ -105,6 +106,7 @@ export const en = {
   integrations,
   sessionInfo,
   agents,
+  workflows,
   browser,
   board,
   modes,

@@ -66,6 +66,7 @@ function makeTask(
     contextCompaction: null,
     composerMode: null,
     extStatuses: [],
+    workflows: [],
     ...patch,
   };
 }

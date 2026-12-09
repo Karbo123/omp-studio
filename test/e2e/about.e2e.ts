@@ -126,6 +126,7 @@ function makeTask(status: TaskState["status"]): TaskState {
     credentialPins: {},
     revivedSubagents: {},
     agentStartedAt: {},
+    workflows: [],
     restartable: false,
     loaderText: null,
     prNumber: null,

@@ -87,6 +87,7 @@ import { looksLikeConsoleTitle, stripIconGlyphs } from "../../shared/ui/clean-ti
 import { holdSessionFile, readSessionFile, type SessionFileState } from "../tsp/session-files.ts";
 import { readSubagentRecord } from "../tsp/subagent-file.ts";
 import { SubagentRevivalWatch } from "../tsp/subagent-revival-watch.ts";
+import { WorkflowWatch } from "../workflows/workflow-watch.ts";
 import { HubDriver } from "./tsp-hub-driver.ts";
 import type { AnswerTarget, RewindTarget } from "../tsp/session-tree-file.ts";
 import { initialMachineState, transition, type MachineInput, type MachineState } from "./task-machine.ts";
@@ -367,6 +368,9 @@ export class TspRunner {
   });
   /** 子代理开始跑的时刻（TaskState.agentStartedAt，trackAgentStarts）。 */
   #agentStartedAt: Readonly<Record<string, number>> = {};
+  /** Dynamic workflow 运行记录（TaskState.workflows）；按本任务会话过滤。 */
+  #workflows: TaskState["workflows"] = [];
+  #workflowWatch: WorkflowWatch | null = null;
 
   constructor(record: TaskRecord, project: Project, host: TspRunnerHost) {
     this.id = record.id;
@@ -405,6 +409,14 @@ export class TspRunner {
       readSessionFile: () => this.#readSessionFile(),
       publish: () => this.#publish(),
     });
+    this.#workflowWatch = new WorkflowWatch({
+      cwd: () => this.cwd,
+      sessionFile: () => this.#currentSessionFile(),
+      onChange: (runs) => {
+        this.#workflows = runs;
+        this.#publish();
+      },
+    });
   }
 
   // ───── 读 ─────
@@ -430,18 +442,20 @@ export class TspRunner {
     return this.#lastActiveAt;
   }
 
-  /** 能重开会话：进程已经不在，或者空闲（idle、没有等待、没有还在跑的工具或子代理——转到后台的任务——、没有在跑的旁路提问）。 */
+  /** 能重开会话：进程已经不在，或者空闲（idle、没有等待、没有还在跑的工具或子代理——转到后台的任务——、没有在跑的旁路提问或 dynamic workflow）。 */
   get restartable(): boolean {
     const status = this.#machine.status;
     if (status === "stopped" || status === "error") return true;
     const session = this.#session;
+    const workflowsRunning = this.#workflows.some((run) => run.status === "running" || run.status === "pending");
     return (
       session !== null &&
       status === "idle" &&
       this.#machine.dialogs.length === 0 &&
       !this.#scansFor(session.document).runningWork &&
       !this.#revival.active &&
-      !isBtwRunning(this.#btw.records)
+      !isBtwRunning(this.#btw.records) &&
+      !workflowsRunning
     );
   }
 
@@ -499,6 +513,7 @@ export class TspRunner {
       credentialPins: this.#credentialPins,
       revivedSubagents: this.#revival.running,
       agentStartedAt: this.#agentStartedAt,
+      workflows: this.#workflows,
     };
   }
 
@@ -938,6 +953,8 @@ export class TspRunner {
   /** 关掉进程、释放等待者；任务从池里移除时调用。 */
   async dispose(): Promise<void> {
     this.#disposed = true;
+    this.#workflowWatch?.dispose();
+    this.#workflowWatch = null;
     await this.close();
     this.#failDocumentWaiters(new Error("task was removed"));
     this.#revival.reset();

@@ -14,6 +14,9 @@ const settingsView = lazyView(() =>
 );
 const settingsNav = lazyView(() => import("../features/settings/SettingsNav.tsx").then((module) => module.SettingsNav));
 const agentsPanel = lazyView(() => import("../features/agents/AgentsPanel.tsx").then((module) => module.AgentsPanel));
+const workflowsPanel = lazyView(() =>
+  import("../features/workflows/WorkflowsPanel.tsx").then((module) => module.WorkflowsPanel),
+);
 const browserPanel = lazyView(() =>
   import("../features/browser/BrowserPanel.tsx").then((module) => module.BrowserPanel),
 );
@@ -53,6 +56,7 @@ function useLatched(on: boolean): boolean {
 export const SettingsView = settingsView.View;
 export const SettingsNav = settingsNav.View;
 export const AgentsPanel = agentsPanel.View;
+export const WorkflowsPanel = workflowsPanel.View;
 export const BrowserPanel = browserPanel.View;
 export const FilePreviewPane = filePreviewPane.View;
 

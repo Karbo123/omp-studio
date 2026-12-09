@@ -176,6 +176,15 @@ export const Branch = (props: IconProps) => (
     <path d="M4.5 5v6M11.5 7c0 2.500-3 2.500-7 4" />
   </Icon>
 );
+/** Dynamic workflow: one input fanning out to two branches. */
+export const WorkflowIcon = (props: IconProps) => (
+  <Icon {...props}>
+    <circle cx="3" cy="8" r="1.5" />
+    <circle cx="13" cy="3.5" r="1.5" />
+    <circle cx="13" cy="12.5" r="1.5" />
+    <path d="M4.5 8h2.5c1.6 0 2.2-1.3 2.8-2.7.5-1.2 1.1-1.8 1.7-1.8M4.5 8h2.5c1.6 0 2.2 1.3 2.8 2.7.5 1.2 1.1 1.8 1.7 1.8" />
+  </Icon>
+);
 /** 子代理：两个人 */
 export const Users = (props: IconProps) => (
   <Icon {...props}>

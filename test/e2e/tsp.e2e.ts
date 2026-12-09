@@ -11,6 +11,7 @@ import { DatabaseSync } from "node:sqlite";
 import { crc32, deflateSync } from "node:zlib";
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import { loadTspFixture, recordedUserEvents } from "../tsp-fixtures.ts";
+import { workflowProjectKey } from "../../src/main/workflows/workflow-watch.ts";
 import { installFileMenuProbe } from "./file-menu-probe.ts";
 import {
   copyFilesToClipboard,
@@ -28,6 +29,9 @@ const fakeOmp = path.join(root, "test", "fake-omp", "fake-tsp-omp.ts");
 
 interface Started {
   launched: LaunchedApp;
+  /** 本次测试的项目目录和临时根目录（workflow run 记录要按 cwd 算路径）。 */
+  project: string;
+  work: string;
   /** 假 omp 收到的 TSP 事件(不含 ack / resize 等终端自发的);`extra` = 再带上这些事件名(默认只有 send / action / activate / select)。 */
   received(extra?: readonly string[]): Promise<Record<string, unknown>[]>;
   /** 假 omp 收到的按键(写进伪终端的原始字节),按顺序。 */
@@ -68,6 +72,8 @@ async function start(
   }
   return {
     launched,
+    project,
+    work,
     async received(extra = []) {
       const text = await readFile(log, "utf8").catch(() => "");
       return text
@@ -397,7 +403,7 @@ test("审批:omp 的审批门出现时任务是等你确认;底栏只剩 Details
     await expect(role(page, "omp.editor")).toHaveCount(0);
     // 和选项列表重复的 Deny / Approve 按钮不画；Details 和标题在同一行（不再单独吊在卡片右下角）。
     await expect(gate.locator('[data-id="t.actions/approve"], [data-id="t.actions/deny"]')).toHaveCount(0);
-    await expect(gate.locator('[data-role="omp.approval.choice"]')).toHaveCount(3);
+    await expect(gate.locator('[data-role="omp.approval.choice"]')).toHaveCount(4);
     const title = await gate.locator('[data-role="omp.approval.title"]').boundingBox();
     const details = await gate.locator('[data-id="t.actions/expand"]').boundingBox();
     expect(title && details).toBeTruthy();
@@ -1267,7 +1273,7 @@ test("bash 命令区(omp 18.18.6 录制,声明了 shell):按 omp 的行画 Pseud
       .toBe("curl -s --max-time 8 https://example.com | grep -c html > count.txt && cat count.txt && rm -f count.txt");
     await expect(raw).toHaveAttribute("aria-checked", "true");
     await pseudo.click();
-    await expect(rows).toHaveCount(3);
+    await expect(rows).toHaveCount(4);
     // 下一张（失败的管道）：× 每个失败的命令一个，exit 1 跟在行尾。
     const failed = shells.nth(1);
     await expect(failed.locator(".tsp-sh-fail")).toHaveCount(2);
@@ -1537,7 +1543,7 @@ test("连续的工具调用合成一组：跑完收成一行组头（每种工�
       "docs\\content\\docs\\progress\\pending-test.zh-CN.mdx",
       "",
     ]);
-    await expect(head.locator(".tsp-run-kind .tsp-ico")).toHaveCount(3);
+    await expect(head.locator(".tsp-run-kind .tsp-ico")).toHaveCount(4);
     await expect(head.locator(".tsp-run-took")).toHaveText("· 2m3s");
     await expect(head).not.toContainText("tool calls");
     await expect(head).toHaveAttribute("aria-label", "3 tool calls");
@@ -1736,7 +1742,7 @@ test("恢复会话:omp 不重发的每轮用量脚注补回;history.db 里有回
     await expect(role(page, "omp.user")).toHaveCount(3, { timeout: 30_000 });
     // 每轮末尾补一行用量:3 行,按会话文件算(第 1 轮 11.2s · 2859 tok · $0.0019),和 omp 实时那行同格式(不到半分钱写 <$0.01)。
     const usage = page.locator('[data-testid="tsp-view"] [data-role="omp.turn.usage"][data-restored]');
-    await expect(usage).toHaveCount(3);
+    await expect(usage).toHaveCount(4);
     await expect(usage.nth(0)).toHaveText("11.2s · 2.9K tok · <$0.01 this turn");
     await expect(usage.nth(1)).toHaveText("47.5s · 2.8K tok · <$0.01 this turn");
     await expect(usage.nth(2)).toHaveText("4.7s · 1.1K tok · <$0.01 this turn");
@@ -1747,7 +1753,7 @@ test("恢复会话:omp 不重发的每轮用量脚注补回;history.db 里有回
       /\nCache hit rate 99%\nFinished \d{4}\/\d{2}\/\d{2} \d{2}:\d{2}:\d{2}$/,
     );
     // 补的行在每轮最后一个助手消息里面(和 omp 实时的位置一样),不是游离在外。
-    await expect(page.locator('[data-role="omp.assistant"] > [data-role="omp.turn.usage"]')).toHaveCount(3);
+    await expect(page.locator('[data-role="omp.assistant"] > [data-role="omp.turn.usage"]')).toHaveCount(4);
     // 补的行和 omp 画的一样以复制回答开头（issue #9：恢复的会话之前没有）：点击复制 markdown，右键可复制纯文本。
     const copy = usage.nth(0).locator('[data-role="omp.turn.copy"]');
     await expect(copy).toHaveCount(1);
@@ -1783,6 +1789,94 @@ test("恢复会话:omp 不重发的每轮用量脚注补回;history.db 里有回
   } finally {
     await cleanup();
     await rm(agentDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  }
+});
+
+test("对话里的文件路径：存在的相对路径变成下划线链接，Ctrl+点击在右侧预览", async () => {
+  test.setTimeout(120_000);
+  const { launched, project, cleanup } = await start("resume");
+  try {
+    const { page } = launched;
+    await page.evaluate(async () => {
+      const [project] = await globalThis.studio.listProjects();
+      await globalThis.studio.createTask({ projectId: project!.id });
+    });
+    await writeFile(path.join(project, "calc.py"), "def add(a, b):\n    return a + b\n", "utf8");
+    await openTaskRow(page);
+    const link = page.getByTestId("path-link").filter({ hasText: "calc.py" }).first();
+    await expect(link).toBeVisible({ timeout: 30_000 });
+    await expect(link).toHaveCSS("text-decoration-line", "underline");
+    await link.hover();
+    await expect(link).toHaveCSS("background-color", /rgb/);
+    await link.click({ button: "right", modifiers: ["Control"] });
+    const menu = page.getByTestId("path-link-menu");
+    await expect(menu).toBeVisible();
+    await expect(menu).toHaveClass(/ui-menu/);
+    await expect(page.getByTestId("path-link-menu-studio")).toContainText("用 Studio 打开");
+    await expect(page.getByTestId("path-link-menu-system")).toContainText("用系统默认应用打开");
+    await page.getByTestId("path-link-menu-studio").click();
+    await expect(page.getByTestId("file-preview")).toBeVisible();
+    await expect(page.getByTestId("file-preview-name")).toHaveText("calc.py");
+    await expect(page.getByTestId("file-preview-body")).toContainText("def add(a, b):");
+    await page.getByTestId("file-preview-close").click();
+    await link.click({ modifiers: ["Control"] });
+    await expect(page.getByTestId("file-preview")).toBeVisible();
+    await expect(page.getByTestId("file-preview-name")).toHaveText("calc.py");
+    await expect(page.getByTestId("file-preview-body")).toContainText("def add(a, b):");
+  } finally {
+    await cleanup();
+  }
+});
+
+test("对话里的文件夹路径：Ctrl+点击把左侧文件区切到该文件夹", async () => {
+  test.setTimeout(120_000);
+  const { launched, project, cleanup } = await start("resume");
+  try {
+    const { page } = launched;
+    await page.evaluate(async () => {
+      const [project] = await globalThis.studio.listProjects();
+      await globalThis.studio.createTask({ projectId: project!.id });
+    });
+    await mkdir(path.join(project, "calc.py"));
+    await writeFile(path.join(project, "calc.py", "inside.txt"), "inside\n", "utf8");
+    await openTaskRow(page);
+    const link = page.getByTestId("path-link").filter({ hasText: "calc.py" }).first();
+    await expect(link).toBeVisible({ timeout: 30_000 });
+    await link.click({ modifiers: ["Control"] });
+    await expect(page.getByTestId("linked-folder-root")).toBeVisible();
+    await expect(page.getByTestId("file-tree")).toContainText("inside.txt");
+    await page.getByTestId("file-tree-row").filter({ hasText: "inside.txt" }).click();
+    await expect(page.getByTestId("file-preview-name")).toHaveText("inside.txt");
+  } finally {
+    await cleanup();
+  }
+});
+
+test("对话里的反引号路径：行内代码里的存在路径也可以用 Ctrl+点击打开", async () => {
+  test.setTimeout(120_000);
+  const fixtureRoot = await mkdtemp(path.join(os.tmpdir(), "omp inline path "));
+  const fixture = path.join(fixtureRoot, "inline.jsonl");
+  const source = await readFile(path.join(root, "fixtures", "tsp", "resume.jsonl"), "utf8");
+  await writeFile(fixture, source.replaceAll("**calc.py**", "`calc space.py`"), "utf8");
+  const { launched, project, cleanup } = await start(fixture);
+  try {
+    const { page } = launched;
+    await page.evaluate(async () => {
+      const [project] = await globalThis.studio.listProjects();
+      await globalThis.studio.createTask({ projectId: project!.id });
+    });
+    await writeFile(path.join(project, "calc space.py"), "def add(a, b):\n    return a + b\n", "utf8");
+    await openTaskRow(page);
+    const link = page
+      .locator('code.md-code-inline [data-testid="path-link"]')
+      .filter({ hasText: "calc space.py" })
+      .first();
+    await expect(link).toBeVisible({ timeout: 30_000 });
+    await link.click({ modifiers: ["Control"] });
+    await expect(page.getByTestId("file-preview-name")).toHaveText("calc space.py");
+  } finally {
+    await cleanup();
+    await rm(fixtureRoot, { recursive: true, force: true, maxRetries: 10 });
   }
 });
 
@@ -2030,7 +2124,7 @@ test("对话线:每条用户消息一个刻度,点刻度把那条消息滚到对
     await openTaskRow(page);
     await expect(role(page, "omp.user")).toHaveCount(3, { timeout: 30_000 });
     const ticks = page.getByTestId("conversation-line-tick");
-    await expect(ticks).toHaveCount(3);
+    await expect(ticks).toHaveCount(4);
     await expect(ticks.nth(2)).toHaveAttribute("aria-current", "location");
     // 刻度不挤在对话区顶上：整组刻度在对话线所在的对话区（它的定位容器）里竖直居中。
     const middles = await page.getByTestId("conversation-line").evaluate((node) => {
@@ -2104,7 +2198,7 @@ async function openResume(page: Page, width = 1200): Promise<(nth: number) => Pr
   });
   await openTaskRow(page);
   await expect(role(page, "omp.user")).toHaveCount(3, { timeout: 30_000 });
-  await expect(page.getByTestId("conversation-line-tick")).toHaveCount(3);
+  await expect(page.getByTestId("conversation-line-tick")).toHaveCount(4);
   if (width !== 1200) await page.setViewportSize({ width, height: 600 });
   return (nth) =>
     page.evaluate((index) => {
@@ -2129,7 +2223,7 @@ test("对话大纲：悬停对话线展开，每条消息一行（第一行文�
     const rows = page.getByTestId("conversation-outline-row");
     await expect(outline).toHaveCount(0);
     await page.getByTestId("conversation-line-tick").nth(1).hover();
-    await expect(rows).toHaveCount(3);
+    await expect(rows).toHaveCount(4);
     for (let i = 0; i < 3; i++) {
       const first = (await role(page, "omp.user").nth(i).locator(".md").innerText()).trim().split("\n")[0]!;
       await expect(rows.nth(i)).toContainText(String(i + 1));
@@ -2360,7 +2454,7 @@ test("过程卡片(resume 录制):diff 按 lang 有语法色并叠在增删底�
     );
     // tone:info 的 wait 卡:左栏(.tsp-tool-bar)画出来、图标染 info 色;tone:success 的那张没有栏(完成态中性)。
     const waits = role(page, "omp.tool.wait");
-    await expect(waits).toHaveCount(3);
+    await expect(waits).toHaveCount(4);
     await expect(waits.nth(0)).toHaveAttribute("data-tone", "info");
     await expect(waits.nth(0).locator(".tsp-tool-bar")).toBeVisible();
     await expect(waits.nth(2).locator(".tsp-tool-bar")).toBeHidden();
@@ -2789,7 +2883,7 @@ test("计划审核(TSP):无目录的短计划和底栏在矮窗口中完整可�
     const overlay = role(page, "omp.overlay.planReview");
     await expect(overlay.getByRole("dialog")).toBeVisible({ timeout: 20_000 });
     await expect(role(page, "omp.plan.toc")).toHaveCount(0);
-    await expect(role(page, "omp.plan.doc").locator("ol > li")).toHaveCount(3);
+    await expect(role(page, "omp.plan.doc").locator("ol > li")).toHaveCount(4);
     for (const locale of ["zh-CN", "en"] as const) {
       await setLocaleTheme(page, locale, "light");
       await expectNoOverflow(overlay.getByRole("dialog"));
@@ -3633,7 +3727,7 @@ test("子代理完成度(TSP):wait 磁贴画进度环和百分比,子代理面�
     await expect(rows).toHaveCount(1);
     await expect(rows.first()).toContainText("All good");
     await panel.getByTestId("agents-activity-filter-tools").click();
-    await expect(rows).toHaveCount(3);
+    await expect(rows).toHaveCount(4);
     // 点一行 = 回到 Agents 页并选中那个子代理。
     await panel.getByTestId("agents-activity-filter-all").click();
     await rows.nth(0).click();
@@ -4128,7 +4222,7 @@ test("待办板(omp 18.12.6 录制 todo-commands):⋯ 菜单发 /todo drop,添�
     await expect(page.getByTestId("todo-phase")).toHaveCount(2);
     await expect(page.getByTestId("todo-item")).toHaveCount(0);
     await page.getByTestId("todo-expand-all").click();
-    await expect(page.getByTestId("todo-item")).toHaveCount(3);
+    await expect(page.getByTestId("todo-item")).toHaveCount(4);
 
     // 复制为 Markdown：本地拼，剪贴板里和 omp `/todo` 弹出的 Markdown 同文（末尾多一个换行）。
     // Windows 上 Chromium 写系统剪贴板时把 \n 换成 \r\n，比较前换回来。
@@ -4889,5 +4983,165 @@ test("回到最新：一轮跑完后往上滑就出现（没有新内容也出�
     await expect.poll(distance).toBeLessThanOrEqual(2);
   } finally {
     await cleanup();
+  }
+});
+
+// Workflow 面板（右栏）：入口按钮在子代理按钮左侧；打开后是同一套 file-preview
+// 外框，空状态和关掉互斥都走右栏既有规则。真实 run 数据由 workflow 扩展写盘，
+// 这里只验证壳和位置（不会调用模型）。
+test("dynamic workflow 面板:入口在子代理按钮左侧,打开右栏面板;切到子代理面板时收起", async () => {
+  test.setTimeout(120_000);
+  const firstPrompt = String(recordedUserEvents(loadTspFixture("hub-steer"))[0]!.event["text"]);
+  const { launched, cleanup } = await start("hub-steer");
+  try {
+    const { page } = launched;
+    await sendFirst(page, firstPrompt);
+    const workflowToggle = page.getByTestId("topbar-workflows");
+    const agentsToggle = page.getByTestId("topbar-agents");
+    await expect(workflowToggle).toBeVisible({ timeout: 60_000 });
+    await expect(agentsToggle).toBeVisible();
+
+    const workflowBox = await workflowToggle.boundingBox();
+    const agentsBox = await agentsToggle.boundingBox();
+    expect(workflowBox).not.toBeNull();
+    expect(agentsBox).not.toBeNull();
+    expect(workflowBox!.x).toBeLessThan(agentsBox!.x);
+
+    await workflowToggle.click();
+    const panel = page.getByTestId("workflows-panel");
+    await expect(panel).toBeVisible();
+    await expect(panel.getByTestId("workflows-empty")).toBeVisible();
+    // 同一栏只开一个：文件面板没有同时出现。
+    await expect(page.getByTestId("file-preview")).toHaveCount(0);
+
+    await agentsToggle.click();
+    await expect(page.getByTestId("agents-panel")).toBeVisible();
+    await expect(page.getByTestId("workflows-panel")).toHaveCount(0);
+  } finally {
+    await cleanup();
+  }
+});
+
+// Workflow 数据来自 workflow 扩展写在 agent 目录下的 run record：按任务会话 id 过滤，
+// agent graph 和子 agent 直接由面板画出。这里用假 omp + 一份 run record 验证整条数据链。
+test("dynamic workflow 面板:显示本会话的 run、agent graph 和 subagent", async () => {
+  test.setTimeout(120_000);
+  const sessionRoot = await mkdtemp(path.join(os.tmpdir(), "omp-studio-wf-session-"));
+  const sessionFile = path.join(sessionRoot, "session.jsonl");
+  const sessionId = "wf-e2e-session";
+  const firstPrompt = String(recordedUserEvents(loadTspFixture("hub-steer"))[0]!.event["text"]);
+  const { launched, project, cleanup } = await start("hub-steer", { FAKE_TSP_SESSION_FILE: sessionFile });
+  try {
+    const { page } = launched;
+    await writeFile(
+      sessionFile,
+      `${JSON.stringify({ type: "session", version: 3, id: sessionId, cwd: project })}\n`,
+      "utf8",
+    );
+    await sendFirst(page, firstPrompt);
+    const runsDir = path.join(launched.agentDir, "workflows", "projects", workflowProjectKey(project), "runs");
+    await mkdir(runsDir, { recursive: true });
+    const now = new Date().toISOString();
+    const recordPath = path.join(runsDir, "wf-e2e.json");
+    const record = {
+      runId: "wf-e2e",
+      workflowName: "e2e_workflow",
+      sessionId,
+      status: "running",
+      currentPhase: "Review",
+      phases: ["Scan", "Review"],
+      startedAt: now,
+      updatedAt: now,
+      tokenUsage: { total: 1234, cost: 0.05 },
+      graph: {
+        nodes: [
+          { id: "scan", label: "Alpha", kind: "work" },
+          { id: "gate", label: "Gate", kind: "decision" },
+          { id: "review", label: "Beta", kind: "work" },
+        ],
+        edges: [
+          { from: "scan", to: "gate" },
+          { from: "gate", to: "review", label: "true" },
+          { from: "gate", to: "scan", label: "again", kind: "loop" },
+          { from: "scan", to: "scan", label: "retry", kind: "loop" },
+        ],
+      },
+      agents: [
+        {
+          id: 1,
+          label: "Alpha",
+          phase: "Scan",
+          graphId: "scan",
+          prompt: "Inspect routes",
+          status: "done",
+          tokens: 800,
+          history: [
+            { role: "user", kind: "text", text: "Inspect routes" },
+            { role: "assistant", kind: "toolCall", toolName: "read", text: '{"path":"routes.ts"}' },
+            { role: "tool", kind: "toolResult", toolName: "read", text: "route table" },
+            { role: "assistant", kind: "text", text: "Scan complete" },
+          ],
+        },
+        {
+          id: 2,
+          label: "Beta",
+          phase: "Review",
+          graphId: "review",
+          prompt: "Review findings",
+          status: "running",
+          history: [
+            { role: "user", kind: "text", text: "Review findings" },
+            { role: "assistant", kind: "text", text: "Checking the diff" },
+          ],
+        },
+      ],
+    };
+    await writeFile(recordPath, JSON.stringify(record), "utf8");
+
+    await page.getByTestId("topbar-workflows").click();
+    const panel = page.getByTestId("workflows-panel");
+    await expect(panel).toBeVisible();
+    await expect(panel).toContainText("e2e_workflow", { timeout: 10_000 });
+    await expect(panel.getByTestId("workflows-tabs-graph")).toHaveAttribute("aria-selected", "true");
+    await expect(panel.getByTestId("workflows-graph")).toBeVisible();
+    await expect(panel.locator(".react-flow__edge")).toHaveCount(4);
+    await expect(panel.getByTestId("workflows-graph-node")).toHaveCount(3);
+    await expect(panel.locator('[data-testid="workflows-graph-node"][data-kind="decision"]')).toHaveCount(1);
+
+    // Sessions is a separate pane: one independent subagent picker, one detail.
+    await panel.getByTestId("workflows-tabs-sessions").click();
+    await expect(panel.getByTestId("workflows-tabs-sessions")).toHaveAttribute("aria-selected", "true");
+    const agentSelect = panel.getByTestId("workflows-agent-select");
+    await expect(agentSelect).toBeVisible();
+    await expect(agentSelect).toContainText("Beta");
+    await expect(panel.getByTestId("workflows-session")).toBeVisible();
+    await expect(panel).toContainText("Checking the diff");
+
+    // The picker swaps the detail region without growing the list.
+    await agentSelect.click();
+    await page.getByRole("option", { name: /Alpha/ }).click();
+    await expect(agentSelect).toContainText("Alpha");
+    await expect(panel).toContainText("route table");
+    await expect(panel).toContainText("Scan complete");
+
+    // A graph click selects the same subagent and switches to Sessions.
+    await panel.getByTestId("workflows-tabs-graph").click();
+    await expect(panel.getByTestId("workflows-graph")).toBeVisible();
+    await panel.getByTestId("workflows-graph-node").filter({ hasText: "Alpha" }).click();
+    await expect(panel.getByTestId("workflows-tabs-sessions")).toHaveAttribute("aria-selected", "true");
+    await expect(agentSelect).toContainText("Alpha");
+    await expect(panel).toContainText("route table");
+
+    // A run-record refresh with no agents must not blank the declared graph:
+    // nodes stay visible and click back to Sessions once agents return.
+    await panel.getByTestId("workflows-tabs-graph").click();
+    record.agents = [];
+    record.updatedAt = new Date().toISOString();
+    await writeFile(recordPath, JSON.stringify(record), "utf8");
+    await expect(panel.getByTestId("workflows-graph-node")).toHaveCount(3, { timeout: 10_000 });
+    await expect(panel.locator(".react-flow__edge")).toHaveCount(4);
+  } finally {
+    await cleanup();
+    await rm(sessionRoot, { recursive: true, force: true });
   }
 });

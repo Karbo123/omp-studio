@@ -22,6 +22,7 @@ import { NoticeLayer } from "../features/dialogs/index.ts";
 import { DropOverlay, EmptyState, startDraft } from "../features/empty/index.ts";
 import { focusSidebarFiles, usePreviewPanel } from "../features/file-preview/index.ts";
 import { closeAgentsPanel, useAgentsPanel } from "../features/agents/index.ts";
+import { closeWorkflowsPanel, useWorkflowsPanel } from "../features/workflows/index.ts";
 import { closeBrowserPanel, openBrowserPanel, toggleBrowserPanel, useBrowserPanel } from "../features/browser/index.ts";
 import {
   TerminalPanel,
@@ -35,6 +36,7 @@ import {
   BrowserPanel,
   CommandPalette,
   FilePreviewPane,
+  WorkflowsPanel,
   GitDialogHost,
   OmpSetupView,
   preloadFrequentViews,
@@ -142,17 +144,30 @@ export function App() {
   const terminalOpen = useTerminalOpen(terminalKey);
   const panel = usePreviewPanel();
   const agentsPanel = useAgentsPanel();
+  const workflowsPanel = useWorkflowsPanel();
   const browserPanel = useBrowserPanel();
-  // 子代理、浏览器、预览三个面板共用右栏，同时只开一个：预览面板一打开就收起另外两个，子代理面板打开时收起浏览器
-  // （openAgentsPanel 关预览面板，openBrowserPanel 关另外两个）。
+  // Workflow、子代理、浏览器、预览共用右栏，同时只开一个。
   useEffect(() => {
     if (panel === null) return;
     closeAgentsPanel(false);
     closeBrowserPanel(false);
+    closeWorkflowsPanel(false);
   }, [panel]);
   useEffect(() => {
-    if (agentsPanel !== null) closeBrowserPanel(false);
+    if (agentsPanel !== null) {
+      closeBrowserPanel(false);
+      closeWorkflowsPanel(false);
+    }
   }, [agentsPanel]);
+  useEffect(() => {
+    if (workflowsPanel !== null) {
+      closeAgentsPanel(false);
+      closeBrowserPanel(false);
+    }
+  }, [workflowsPanel]);
+  useEffect(() => {
+    if (browserPanel !== null) closeWorkflowsPanel(false);
+  }, [browserPanel]);
   // 右栏现在该画哪个面板（预览优先：打开预览面板的那一帧另外两个还没收起，只画预览面板）。关了之后沿用最后一个，放完 panel-out
   // 再卸载：打开有滑入、关闭有滑出（2026-11-11 仓库所有者：开有动画关没有的情况要杜绝）；换成另一个面板时新的直接滑入。
   const rightPanel: ((exit: ExitProps) => ReactNode) | null =
@@ -160,13 +175,27 @@ export function App() {
       ? null
       : panel?.key === terminalKey
         ? (exit) => <FilePreviewPane key={`files:${panel.key}`} exitProps={exit} />
-        : taskId !== null && agentsPanel?.taskId === taskId
+        : taskId !== null && workflowsPanel?.taskId === taskId
           ? (exit) => (
-              <AgentsPanel key={`agents:${taskId}`} taskId={taskId} selected={agentsPanel.selected} exitProps={exit} />
+              <WorkflowsPanel
+                key={`workflows:${taskId}`}
+                taskId={taskId}
+                selected={workflowsPanel.selected}
+                exitProps={exit}
+              />
             )
-          : taskId !== null && browserPanel === taskId
-            ? (exit) => <BrowserPanel key={`browser:${taskId}`} taskId={taskId} exitProps={exit} />
-            : null;
+          : taskId !== null && agentsPanel?.taskId === taskId
+            ? (exit) => (
+                <AgentsPanel
+                  key={`agents:${taskId}`}
+                  taskId={taskId}
+                  selected={agentsPanel.selected}
+                  exitProps={exit}
+                />
+              )
+            : taskId !== null && browserPanel === taskId
+              ? (exit) => <BrowserPanel key={`browser:${taskId}`} taskId={taskId} exitProps={exit} />
+              : null;
   const rightPresence = usePresence(rightPanel !== null, "panel");
   const mainPanel = useRef<HTMLElement>(null);
   // 右栏开关时主区逐帧跟着变窄 / 变宽：滑进滑出的距离按右栏宽度算
