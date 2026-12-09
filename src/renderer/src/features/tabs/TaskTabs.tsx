@@ -105,12 +105,45 @@ export function TaskTabs() {
   const active = view === "conversation" ? selected : undefined;
   const draft = selected === null;
 
+  const tabOrder = shown.map((task) => task.id).join(",");
+
   useLayoutEffect(() => {
-    strip.current?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')?.scrollIntoView({
+    const stripElement = strip.current;
+    if (stripElement === null) return;
+    stripElement.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')?.scrollIntoView({
       block: "nearest",
       inline: "nearest",
     });
-  }, [active, shown.length]);
+    const bar = stripElement.closest<HTMLElement>(".topbar");
+    if (bar === null) return;
+    const update = () => {
+      const tab = stripElement
+        .querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')
+        ?.closest<HTMLElement>(".task-tab");
+      if (tab === null || tab === undefined) {
+        bar.style.removeProperty("--active-tab-left");
+        bar.style.removeProperty("--active-tab-width");
+        return;
+      }
+      const tabBox = tab.getBoundingClientRect();
+      const barBox = bar.getBoundingClientRect();
+      bar.style.setProperty("--active-tab-left", `${tabBox.left - barBox.left}px`);
+      bar.style.setProperty("--active-tab-width", `${tabBox.width}px`);
+    };
+    update();
+    const observer = new ResizeObserver(update);
+    observer.observe(bar);
+    observer.observe(stripElement);
+    for (const tab of stripElement.querySelectorAll<HTMLElement>(".task-tab")) observer.observe(tab);
+    const onScroll = () => update();
+    stripElement.addEventListener("scroll", onScroll, { passive: true });
+    window.addEventListener("resize", onScroll);
+    return () => {
+      observer.disconnect();
+      stripElement.removeEventListener("scroll", onScroll);
+      window.removeEventListener("resize", onScroll);
+    };
+  }, [active, tabOrder]);
 
   const open = (id: TaskId) => selectTask(id).catch((error: unknown) => reportError(t, error));
   const ids: (TaskId | null)[] = [...shown.map((task) => task.id), ...(draft ? [null] : [])];

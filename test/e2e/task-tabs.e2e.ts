@@ -19,6 +19,19 @@ interface Box {
   clientWidth: number;
   getBoundingClientRect(): { width: number };
 }
+interface TabProbe {
+  closest(selector: string): TabProbe | null;
+  getBoundingClientRect(): { left: number; width: number };
+  style: { getPropertyValue(name: string): string };
+}
+interface TabProbeStyle {
+  backgroundColor: string;
+  borderTopWidth: string;
+  borderBottomWidth: string;
+}
+interface TabProbeGlobal {
+  getComputedStyle(element: TabProbe, pseudo?: string): TabProbeStyle;
+}
 const overflows = (el: unknown) => (el as Box).scrollWidth > (el as Box).clientWidth;
 
 /** 一个项目、三个任务（都还没起进程）；返回任务 id，按创建顺序。 */
@@ -64,6 +77,34 @@ test("侧栏点任务开标签、已开的切过去；Ctrl Tab 轮换；×、中
     await expect(activeTab(page)).toHaveAttribute("data-task-id", a!);
     await tab(page, b!).getByRole("tab").click();
     await expect(activeTab(page)).toHaveAttribute("data-task-id", b!);
+
+    // 选中标签：透明底 + 强调色描边（底边开口）；顶栏基线量到同一个标签盒，在标签处断开。
+    const selected = await activeTab(page).evaluate((element) => {
+      const tab = element as unknown as TabProbe;
+      const g = globalThis as unknown as TabProbeGlobal;
+      const before = g.getComputedStyle(tab, "::before");
+      const bar = tab.closest(".topbar");
+      if (bar === null) throw new Error("topbar missing");
+      const tabBox = tab.getBoundingClientRect();
+      const barBox = bar.getBoundingClientRect();
+      return {
+        background: g.getComputedStyle(tab).backgroundColor,
+        borderTop: before.borderTopWidth,
+        borderBottom: before.borderBottomWidth,
+        left: bar.style.getPropertyValue("--active-tab-left"),
+        width: bar.style.getPropertyValue("--active-tab-width"),
+        expectedLeft: `${tabBox.left - barBox.left}px`,
+        expectedWidth: `${tabBox.width}px`,
+        line: g.getComputedStyle(bar, "::after").backgroundColor,
+      };
+    });
+    expect(selected.background).toBe("rgba(0, 0, 0, 0)");
+    // 窗口缩放会按比例改计算值，只要求描边存在、底边是开口的。
+    expect(Number.parseFloat(selected.borderTop)).toBeGreaterThan(0);
+    expect(Number.parseFloat(selected.borderBottom)).toBe(0);
+    expect(selected.left).toBe(selected.expectedLeft);
+    expect(selected.width).toBe(selected.expectedWidth);
+    expect(selected.line).not.toBe("rgba(0, 0, 0, 0)");
 
     // Ctrl Tab / Ctrl Shift Tab：首尾相接。
     await page.keyboard.press("Control+Tab");

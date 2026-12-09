@@ -73,6 +73,7 @@ button {
 /* ───────── 顶栏 ───────── */
 
 .topbar {
+  position: relative;
   display: flex;
   align-items: center;
   min-width: 0;
@@ -81,6 +82,25 @@ button {
   background: var(--bg-sidebar);
   user-select: none;
   -webkit-app-region: drag;
+}
+
+/* 任务标签的顶栏基线：整条强调色，选中标签处留缺口。TaskTabs 量出当前标签在顶栏里的
+   left / width，写到 --active-tab-left / --active-tab-width；没有选中标签时缺口宽度为 0。 */
+.topbar::after {
+  position: absolute;
+  right: 0;
+  bottom: calc((var(--titlebar-h) - var(--control-h-sm)) / 2);
+  left: 0;
+  height: 1px;
+  content: "";
+  background: var(--accent);
+  pointer-events: none;
+  mask-image: linear-gradient(
+    to right,
+    #000 0 var(--active-tab-left, 0px),
+    transparent var(--active-tab-left, 0px) calc(var(--active-tab-left, 0px) + var(--active-tab-width, 0px)),
+    #000 calc(var(--active-tab-left, 0px) + var(--active-tab-width, 0px)) 100%
+  );
 }
 
 .topbar-left button,

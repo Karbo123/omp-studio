@@ -18,6 +18,7 @@ How to write it:
 ### Fixed
 
 - The workflow button in the top bar is hidden when omp-dynamic-workflows is not installed.
+- The selected task tab now uses an accent outline and a top-bar baseline instead of a barely visible background shade.
 
 ## [0.13.4] - 2026-12-08
 
