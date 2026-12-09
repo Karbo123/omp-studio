@@ -76,7 +76,7 @@ Intel Macs are not supported yet. Problems and suggestions are welcome in [Issue
 
 - The todo board, subagents and background jobs sit above the input box.
 - The subagents panel shows each subagent's output. You can send it a message, stop it, or resume it.
-- The workflow button to the left of the subagents button opens the live workflow graph and each workflow subagent's session; workflows that declare `meta.graph` show their agent logic, otherwise the panel falls back to phases.
+- The workflow button to the left of the subagents button (shown when `omp-dynamic-workflows` is installed) opens the live workflow graph and each workflow subagent's session; workflows that declare `meta.graph` show their agent logic, otherwise the panel falls back to phases. The graph switches between vertical and horizontal layouts, and its Web console button opens the plugin's console.
 - `/btw` asks a side question in a side panel without interrupting the main conversation.
 
 ### Review, git and terminal

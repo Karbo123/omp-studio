@@ -10,6 +10,15 @@ How to write it:
 
 ## [Unreleased]
 
+### Added
+
+- The workflow panel's graph switches between vertical and horizontal layouts, and a Web console button next to the timing stats opens the plugin's console.
+- File paths in conversations copy on click, open with Ctrl (⌘ on mac) + click, and offer Studio or the system default app on right-click; a full file path now wins over its parent folder.
+
+### Fixed
+
+- The workflow button in the top bar is hidden when omp-dynamic-workflows is not installed.
+
 ## [0.13.4] - 2026-12-08
 
 ### Fixed

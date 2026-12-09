@@ -6,10 +6,11 @@ import { useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type Po
 import type { TaskId } from "../../../../shared/ipc.ts";
 import type { WorkflowAgentView, WorkflowHistoryEntry, WorkflowRunView } from "../../../../shared/workflows.ts";
 import { useT } from "../../i18n/use-t.ts";
-import { Close } from "../../icons.tsx";
+import { Branch, Close, WorkflowIcon } from "../../icons.tsx";
 import { Markdown } from "../../markdown/index.ts";
 import { useTaskValue } from "../../store/tasks-store.ts";
-import { IconButton, Tabs, tabPanelProps } from "../../ui/controls.tsx";
+import { Button, IconButton, Tabs, tabPanelProps } from "../../ui/controls.tsx";
+import { reportErrorNow } from "../../ui/errors.ts";
 import type { ExitProps } from "../../ui/presence.ts";
 import { Select } from "../../ui/Select.tsx";
 import { formatCount, formatMoney } from "../composer/usage-format.ts";
@@ -17,7 +18,8 @@ import { setPreviewWidth, usePreviewWidth } from "../file-preview/preview-store.
 import { formatElapsed } from "../tsp/fmt.ts";
 import { useAge } from "../tsp/use-clock.ts";
 import { agentDotStatus, agentStatusKey, runActive, runCounts, runDotStatus, runStatusKey } from "./workflows-model.ts";
-import { closeWorkflowsPanel, selectWorkflowRun } from "./workflows-store.ts";
+import { closeWorkflowsPanel, selectWorkflowRun, useWorkflowWebConsole } from "./workflows-store.ts";
+import type { WorkflowGraphDirection } from "../../../../shared/workflow-graph-layout.ts";
 import { WorkflowGraph } from "./WorkflowGraph.tsx";
 import { WorkflowLogicGraph } from "./WorkflowLogicGraph.tsx";
 import "../file-preview/file-preview.css";
@@ -46,7 +48,9 @@ export function WorkflowsPanel({
   const width = usePreviewWidth();
   const runs = useTaskValue(taskId, (task) => task?.workflows ?? EMPTY_RUNS);
   const current = useMemo(() => runs.find((run) => run.runId === selected) ?? runs[0] ?? null, [runs, selected]);
+  const webConsole = useWorkflowWebConsole(taskId, current?.updatedAt ?? null);
   const [tab, setTab] = useState<WorkflowsTab>("graph");
+  const [direction, setDirection] = useState<WorkflowGraphDirection>("vertical");
   const tabBase = `workflows-${taskId}`;
 
   useLayoutEffect(() => {
@@ -120,6 +124,16 @@ export function WorkflowsPanel({
           onChange={setTab}
         />
         <span className="file-preview-spacer" />
+        {tab === "graph" && current !== null && (
+          <IconButton
+            label={t(direction === "vertical" ? "workflows.graphHorizontal" : "workflows.graphVertical")}
+            pressed={direction === "horizontal"}
+            testId="workflows-graph-direction"
+            onClick={() => setDirection((value) => (value === "vertical" ? "horizontal" : "vertical"))}
+          >
+            {direction === "horizontal" ? <WorkflowIcon size={14} /> : <Branch size={14} />}
+          </IconButton>
+        )}
         <IconButton label={t("workflows.close")} testId="workflows-close" onClick={() => closeWorkflowsPanel()}>
           <Close size={14} />
         </IconButton>
@@ -132,6 +146,8 @@ export function WorkflowsPanel({
           run={current}
           tab={tab}
           tabBase={tabBase}
+          direction={direction}
+          webConsole={webConsole}
           onOpenSessions={() => setTab("sessions")}
         />
       ) : (
@@ -150,12 +166,16 @@ function WorkflowDetail({
   run,
   tab,
   tabBase,
+  direction,
+  webConsole,
   onOpenSessions,
 }: {
   runs: readonly WorkflowRunView[];
   run: WorkflowRunView;
   tab: WorkflowsTab;
   tabBase: string;
+  direction: WorkflowGraphDirection;
+  webConsole: string | null;
   onOpenSessions(): void;
 }) {
   const t = useT();
@@ -223,10 +243,22 @@ function WorkflowDetail({
       </div>
 
       <div className="workflows-stats" data-testid="workflows-stats">
-        <WorkflowStat label={t("workflows.agents")} value={`${counts.done}/${counts.total}`} />
-        <WorkflowStat label={t("workflows.tokens")} value={formatCount(run.tokens)} />
-        <WorkflowStat label={t("workflows.cost")} value={formatMoney(run.cost)} />
-        <WorkflowStat label={t("workflows.time")} value={formatElapsed(elapsed, "seconds")} />
+        <div className="workflows-stats-values">
+          <WorkflowStat label={t("workflows.agents")} value={`${counts.done}/${counts.total}`} />
+          <WorkflowStat label={t("workflows.tokens")} value={formatCount(run.tokens)} />
+          <WorkflowStat label={t("workflows.cost")} value={formatMoney(run.cost)} />
+          <WorkflowStat label={t("workflows.time")} value={formatElapsed(elapsed, "seconds")} />
+        </div>
+        {webConsole !== null && (
+          <Button
+            className="workflows-web-console"
+            icon={<WorkflowIcon size={14} />}
+            testId="workflows-web-console"
+            onClick={() => void window.studio.openExternal(webConsole).catch(reportErrorNow)}
+          >
+            {t("workflows.webConsole")}
+          </Button>
+        )}
       </div>
 
       {tab === "graph" ? (
@@ -235,6 +267,7 @@ function WorkflowDetail({
             <WorkflowLogicGraph
               run={run}
               graph={run.graph}
+              direction={direction}
               selectedAgent={selected?.id ?? null}
               onSelectAgent={openAgent}
             />
@@ -245,6 +278,7 @@ function WorkflowDetail({
                 run={run}
                 noPhase={t("workflows.noPhaseAgent")}
                 emptyLabel={t("workflows.graphEmpty")}
+                direction={direction}
                 selectedAgent={selected?.id ?? null}
                 onSelectAgent={openAgent}
               />

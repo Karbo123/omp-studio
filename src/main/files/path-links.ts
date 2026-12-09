@@ -52,7 +52,7 @@ const binaryExtensions: Readonly<Record<string, true>> = {
   ".jar": true,
   ".pyc": true,
 };
-const LINE_SUFFIX = /(?::\d+(?::\d+)?|#L\d+(?:-L?\d+)?(?:-C\d+)?)$/;
+const LINE_SUFFIX = /(?::\d+(?:[-:,]\d+)*(?:-)?(?::raw)?|#L\d+(?:-L?\d+)?(?:-C\d+)?)$/;
 const previewableCache = new Map<string, boolean>();
 
 export interface NormalizePathOptions {
@@ -75,7 +75,9 @@ export function normalizePathInput(input: string, options: NormalizePathOptions)
   if (
     (value.startsWith('"') && value.endsWith('"')) ||
     (value.startsWith("'") && value.endsWith("'")) ||
-    (value.startsWith("`") && value.endsWith("`"))
+    (value.startsWith("`") && value.endsWith("`")) ||
+    (value.startsWith("“") && value.endsWith("”")) ||
+    (value.startsWith("‘") && value.endsWith("’"))
   ) {
     value = value.slice(1, -1).trim();
   }

@@ -27,6 +27,11 @@ import {
 const root = path.resolve(import.meta.dirname, "..", "..");
 const fakeOmp = path.join(root, "test", "fake-omp", "fake-tsp-omp.ts");
 
+/** 测试在 Electron 主进程里留的记号（如被 openExternal 的地址）。 */
+interface E2eAppGlobal {
+  __opened?: string[];
+}
+
 interface Started {
   launched: LaunchedApp;
   /** 本次测试的项目目录和临时根目录（workflow run 记录要按 cwd 算路径）。 */
@@ -1792,7 +1797,7 @@ test("恢复会话:omp 不重发的每轮用量脚注补回;history.db 里有回
   }
 });
 
-test("对话里的文件路径：存在的相对路径变成下划线链接，Ctrl+点击在右侧预览", async () => {
+test("对话里的文件路径：单击复制绝对路径，Ctrl+点击和右键分别在 Studio 打开与弹菜单", async () => {
   test.setTimeout(120_000);
   const { launched, project, cleanup } = await start("resume");
   try {
@@ -1808,7 +1813,13 @@ test("对话里的文件路径：存在的相对路径变成下划线链接，Ct
     await expect(link).toHaveCSS("text-decoration-line", "underline");
     await link.hover();
     await expect(link).toHaveCSS("background-color", /rgb/);
-    await link.click({ button: "right", modifiers: ["Control"] });
+    const clipboard = () => launched.app.evaluate(({ clipboard }) => clipboard.readText());
+    await launched.app.evaluate(({ clipboard }) => clipboard.writeText(""));
+    await link.click();
+    await expect.poll(clipboard).toBe(path.join(project, "calc.py"));
+    await expect(page.getByTestId("file-preview")).toHaveCount(0);
+
+    await link.click({ button: "right" });
     const menu = page.getByTestId("path-link-menu");
     await expect(menu).toBeVisible();
     await expect(menu).toHaveClass(/ui-menu/);
@@ -1819,10 +1830,23 @@ test("对话里的文件路径：存在的相对路径变成下划线链接，Ct
     await expect(page.getByTestId("file-preview-name")).toHaveText("calc.py");
     await expect(page.getByTestId("file-preview-body")).toContainText("def add(a, b):");
     await page.getByTestId("file-preview-close").click();
+
+    await link.click({ button: "right", modifiers: ["Control"] });
+    await expect(page.getByTestId("file-preview")).toBeVisible();
+    await expect(page.getByTestId("path-link-menu")).toHaveCount(0);
+    await page.getByTestId("file-preview-close").click();
+
     await link.click({ modifiers: ["Control"] });
     await expect(page.getByTestId("file-preview")).toBeVisible();
     await expect(page.getByTestId("file-preview-name")).toHaveText("calc.py");
     await expect(page.getByTestId("file-preview-body")).toContainText("def add(a, b):");
+    await page.getByTestId("file-preview-close").click();
+
+    // Enter 仍然是打开（单击复制不能把键盘操作也变成复制）。
+    await link.focus();
+    await link.press("Enter");
+    await expect(page.getByTestId("file-preview")).toBeVisible();
+    await expect(page.getByTestId("file-preview-name")).toHaveText("calc.py");
   } finally {
     await cleanup();
   }
@@ -4986,13 +5010,32 @@ test("回到最新：一轮跑完后往上滑就出现（没有新内容也出�
   }
 });
 
+/**
+ * 让主进程认到"装了 omp-dynamic-workflows"：右上角的 workflow 入口读 omp 的插件登记文件（src/main/workflows/plugin-status.ts），
+ * 测试机不一定装着这个插件。返回要传给 start 的环境（PI_CONFIG_DIR 指到临时目录）和清理函数。
+ */
+async function workflowPluginEnv(): Promise<{ env: Record<string, string>; cleanup(): Promise<void> }> {
+  const configRoot = await mkdtemp(path.join(os.tmpdir(), "omp-studio-wf-plugin-"));
+  await mkdir(path.join(configRoot, "plugins"), { recursive: true });
+  await writeFile(
+    path.join(configRoot, "plugins", "omp-plugins.lock.json"),
+    JSON.stringify({ plugins: { "omp-dynamic-workflows": { version: "0.1.0", enabled: true } }, settings: {} }),
+    "utf8",
+  );
+  return {
+    env: { PI_CONFIG_DIR: configRoot },
+    cleanup: () => rm(configRoot, { recursive: true, force: true }),
+  };
+}
+
 // Workflow 面板（右栏）：入口按钮在子代理按钮左侧；打开后是同一套 file-preview
 // 外框，空状态和关掉互斥都走右栏既有规则。真实 run 数据由 workflow 扩展写盘，
 // 这里只验证壳和位置（不会调用模型）。
 test("dynamic workflow 面板:入口在子代理按钮左侧,打开右栏面板;切到子代理面板时收起", async () => {
   test.setTimeout(120_000);
   const firstPrompt = String(recordedUserEvents(loadTspFixture("hub-steer"))[0]!.event["text"]);
-  const { launched, cleanup } = await start("hub-steer");
+  const plugin = await workflowPluginEnv();
+  const { launched, cleanup } = await start("hub-steer", plugin.env);
   try {
     const { page } = launched;
     await sendFirst(page, firstPrompt);
@@ -5019,6 +5062,7 @@ test("dynamic workflow 面板:入口在子代理按钮左侧,打开右栏面板;
     await expect(page.getByTestId("workflows-panel")).toHaveCount(0);
   } finally {
     await cleanup();
+    await plugin.cleanup();
   }
 });
 
@@ -5030,7 +5074,11 @@ test("dynamic workflow 面板:显示本会话的 run、agent graph 和 subagent"
   const sessionFile = path.join(sessionRoot, "session.jsonl");
   const sessionId = "wf-e2e-session";
   const firstPrompt = String(recordedUserEvents(loadTspFixture("hub-steer"))[0]!.event["text"]);
-  const { launched, project, cleanup } = await start("hub-steer", { FAKE_TSP_SESSION_FILE: sessionFile });
+  const plugin = await workflowPluginEnv();
+  const { launched, project, cleanup } = await start("hub-steer", {
+    FAKE_TSP_SESSION_FILE: sessionFile,
+    ...plugin.env,
+  });
   try {
     const { page } = launched;
     await writeFile(
@@ -5098,6 +5146,30 @@ test("dynamic workflow 面板:显示本会话的 run、agent graph 和 subagent"
     };
     await writeFile(recordPath, JSON.stringify(record), "utf8");
 
+    // 插件按会话写出的 Web 控制台地址（带 token）；Studio 只读、校验会话和 pid，然后交给 openExternal。
+    const webConsoleUrl = "http://127.0.0.1:43123/?token=e2e-token";
+    const webDir = path.join(launched.agentDir, "workflows", "projects", workflowProjectKey(project), "web");
+    await mkdir(webDir, { recursive: true });
+    await writeFile(
+      path.join(webDir, `${sessionId}.json`),
+      JSON.stringify({
+        url: webConsoleUrl,
+        port: 43123,
+        pid: process.pid,
+        sessionId,
+        cwd: project,
+        startedAt: now,
+      }),
+      "utf8",
+    );
+    await launched.app.evaluate(({ shell }) => {
+      const host = globalThis as E2eAppGlobal;
+      host.__opened = [];
+      shell.openExternal = async (url: string) => {
+        host.__opened?.push(url);
+      };
+    });
+
     await page.getByTestId("topbar-workflows").click();
     const panel = page.getByTestId("workflows-panel");
     await expect(panel).toBeVisible();
@@ -5107,6 +5179,14 @@ test("dynamic workflow 面板:显示本会话的 run、agent graph 和 subagent"
     await expect(panel.locator(".react-flow__edge")).toHaveCount(4);
     await expect(panel.getByTestId("workflows-graph-node")).toHaveCount(3);
     await expect(panel.locator('[data-testid="workflows-graph-node"][data-kind="decision"]')).toHaveCount(1);
+
+    // 「用时」这一行右侧的 Web 控制台按钮：在浏览器里打开插件给出的地址。
+    const webConsole = panel.getByTestId("workflows-web-console");
+    await expect(webConsole).toBeVisible({ timeout: 10_000 });
+    await webConsole.click();
+    await expect
+      .poll(() => launched.app.evaluate(() => (globalThis as E2eAppGlobal).__opened ?? []))
+      .toContain(webConsoleUrl);
 
     // Sessions is a separate pane: one independent subagent picker, one detail.
     await panel.getByTestId("workflows-tabs-sessions").click();
@@ -5142,6 +5222,7 @@ test("dynamic workflow 面板:显示本会话的 run、agent graph 和 subagent"
     await expect(panel.locator(".react-flow__edge")).toHaveCount(4);
   } finally {
     await cleanup();
+    await plugin.cleanup();
     await rm(sessionRoot, { recursive: true, force: true });
   }
 });

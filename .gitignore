@@ -9,6 +9,8 @@ node_modules/
 # 构建产物
 dist/
 out/
+# 子 worktree（git worktree add 到仓库里时不要出现在状态里）
+.worktrees/
 /release/
 /release-fixed/
 *.tsbuildinfo

@@ -1,13 +1,16 @@
 // Prose path links: detect path-shaped text, ask the main process which ones
-// exist, and only then render the blue underlined link. Ctrl+click opens in
-// Studio; Ctrl+right-click shows the two-row Studio/system menu.
+// exist, and only then render the blue underlined link. A plain click copies
+// the resolved absolute path; the primary modifier (Ctrl/Cmd) opens it in
+// Studio (or the system default app when Studio cannot preview it). A plain
+// right click shows the two-row Studio/system menu; primary+right opens it.
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import type { PathCandidate } from "../../../shared/path-links.ts";
-import { findPathCandidates, isPathLike } from "../../../shared/path-links.ts";
+import { findPathCandidates, findWholePathCandidate } from "../../../shared/path-links.ts";
 import type { ResolvedPathLink, TaskId } from "../../../shared/ipc.ts";
-import { primaryMod } from "../app/platform-keys.ts";
+import { primaryMod, shortcutLabel } from "../app/platform-keys.ts";
 import { openPathLinkInStudio, openPathLinkWithSystem } from "../features/file-preview/path-link-actions.ts";
 import { useT } from "../i18n/use-t.ts";
+import { useCopy } from "../ui/CopyGlyph.tsx";
 import { Menu } from "../ui/Menu.tsx";
 
 function useResolvedPaths(taskId: TaskId, candidates: readonly PathCandidate[]): ReadonlyMap<string, ResolvedPathLink> {
@@ -52,13 +55,17 @@ export function PathText({
   code?: boolean;
 }) {
   const t = useT();
-  const fullCandidate = useMemo(
-    () => (code && isPathLike(text, true) ? { text, start: 0, end: text.length } : null),
-    [text, code],
-  );
+  const { copied, copy } = useCopy();
+  // Cmd on mac, Ctrl elsewhere; the same label is used in the hover title.
+  const mod = shortcutLabel("Ctrl");
+  const fullCandidate = useMemo(() => (code ? findWholePathCandidate(text) : null), [text, code]);
   const candidates = useMemo(() => {
     const found = findPathCandidates(text);
-    return fullCandidate === null || found.length === 0 ? found : [fullCandidate, ...found];
+    if (fullCandidate === null) return found;
+    if (found.some((candidate) => candidate.start === fullCandidate.start && candidate.end === fullCandidate.end)) {
+      return found;
+    }
+    return [fullCandidate, ...found];
   }, [text, fullCandidate]);
   const resolved = useResolvedPaths(taskId, candidates);
   const [menu, setMenu] = useState<{
@@ -87,19 +94,27 @@ export function PathText({
           key={`${candidate.start}:${candidate.end}`}
           className={code ? "md-path-link md-path-link-code" : "md-path-link"}
           href="#"
-          title={t("preview.pathLinkTitle", { path: target.path })}
+          title={t("preview.pathLinkTitle", { mod, path: target.path })}
           data-testid="path-link"
           data-path={target.path}
           onClick={(event) => {
             event.preventDefault();
             event.stopPropagation();
-            if (primaryMod(event)) openPathLinkInStudio(taskId, target);
+            if (primaryMod(event) || event.detail === 0) openPathLinkInStudio(taskId, target);
+            else copy(target.path);
           }}
-          onContextMenu={(event) => {
-            if (!primaryMod(event)) return;
+          onKeyDown={(event) => {
+            // Keyboard activation still opens (a plain click now copies).
+            if (event.key !== "Enter") return;
             event.preventDefault();
             event.stopPropagation();
-            setMenu({ x: event.clientX, y: event.clientY, returnFocus: event.currentTarget, target });
+            openPathLinkInStudio(taskId, target);
+          }}
+          onContextMenu={(event) => {
+            event.preventDefault();
+            event.stopPropagation();
+            if (primaryMod(event)) openPathLinkInStudio(taskId, target);
+            else setMenu({ x: event.clientX, y: event.clientY, returnFocus: event.currentTarget, target });
           }}
         >
           {candidate.text}
@@ -135,6 +150,9 @@ export function PathText({
   return (
     <>
       {parts}
+      <span className="sr-only" aria-live="polite">
+        {copied ? t("common.copied") : ""}
+      </span>
       {menuNode}
     </>
   );

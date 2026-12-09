@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { describe, expect, it } from "vitest";
-import { findPathCandidates } from "../src/shared/path-links.ts";
+import { findPathCandidates, findWholePathCandidate } from "../src/shared/path-links.ts";
 import { normalizePathInput, resolvePathLinks } from "../src/main/files/path-links.ts";
 
 describe("conversation path candidates", () => {
@@ -33,6 +33,23 @@ describe("conversation path candidates", () => {
     const text = "请看 @src/a.ts，以及 src/b.ts。";
     expect(findPathCandidates(text).map((item) => item.text)).toEqual(["src/a.ts", "src/b.ts"]);
   });
+
+  it("keeps each quoted path separate and prefers the full file over its parent folder", () => {
+    const full = "../../dev-omp-studio-dynamic-workflows/omp-studio/test/workflow-model.test.ts";
+    const folder = "../../dev-omp-studio-dynamic-workflows/omp-studio/test";
+    for (const quote of ['"', "“", "`"]) {
+      const close = quote === "“" ? "”" : quote;
+      const text = `路径 ${quote}${full}${close} 你会匹配到 ${quote}${folder}${close}`;
+      expect(findPathCandidates(text).map((item) => item.text)).toEqual([full]);
+    }
+  });
+
+  it("strips line/range selectors from inline-code paths", () => {
+    const full = "../../dev-omp-studio-dynamic-workflows/omp-studio/test/workflow-model.test.ts";
+    expect(findWholePathCandidate(`${full}:173-318:raw`)).toMatchObject({ text: full, start: 0, end: full.length });
+    expect(findWholePathCandidate(`"${full}:173:5"`)).toMatchObject({ text: full });
+    expect(findPathCandidates(`\`${full}:173-318\``).map((item) => item.text)).toEqual([full]);
+  });
 });
 
 describe("path-link resolution", () => {
@@ -53,6 +70,48 @@ describe("path-link resolution", () => {
     expect(normalizePathInput("file:///mnt/c/Users/karbo/a.ts", { cwd: "C:\\work", platform: "win32" })).toBe(
       "C:\\Users\\karbo\\a.ts",
     );
+    expect(
+      normalizePathInput(
+        "“../../dev-omp-studio-dynamic-workflows/omp-studio/test/workflow-model.test.ts:173-318:raw”",
+        {
+          cwd: "C:\\Users\\karbo\\omp-studio\\chats",
+          platform: "win32",
+        },
+      ),
+    ).toBe("C:\\Users\\karbo\\dev-omp-studio-dynamic-workflows\\omp-studio\\test\\workflow-model.test.ts");
+  });
+
+  it("resolves the full file when the text also names its parent folder", async () => {
+    const root = await mkdtemp(join(tmpdir(), "studio-path-full-"));
+    const parent = join(root, "karbo");
+    const cwd = join(parent, "omp-studio", "chats");
+    const folder = join(parent, "dev-omp-studio-dynamic-workflows", "omp-studio", "test");
+    const file = join(folder, "workflow-model.test.ts");
+    await mkdir(cwd, { recursive: true });
+    await mkdir(folder, { recursive: true });
+    await writeFile(file, "export const value = 1;\n", "utf8");
+    try {
+      const relative = join(
+        "..",
+        "..",
+        "dev-omp-studio-dynamic-workflows",
+        "omp-studio",
+        "test",
+        "workflow-model.test.ts",
+      );
+      const parentRelative = join("..", "..", "dev-omp-studio-dynamic-workflows", "omp-studio", "test");
+      const text = `“${relative}” 和 “${parentRelative}”`;
+      const candidates = findPathCandidates(text);
+      expect(candidates.map((candidate) => candidate.text)).toEqual([relative]);
+      const [resolved] = await resolvePathLinks(
+        cwd,
+        [cwd],
+        candidates.map((candidate) => candidate.text),
+      );
+      expect(resolved).toMatchObject({ kind: "file", path: file, previewable: true });
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
   });
 
   it("stats files and folders and marks previewable text", async () => {

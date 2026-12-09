@@ -1,35 +1,23 @@
-// Execution graph for one workflow run. The real graph only exists at runtime
-// (fan-out width can come from args, a loop, or an earlier agent), so phases
-// are columns and every agent is a node inside its phase. This mirrors the
-// workflow package's own web console (RuntimeFlow) and reuses React Flow.
-import {
-  Background,
-  BackgroundVariant,
-  Handle,
-  MarkerType,
-  Position,
-  ReactFlow,
-  useReactFlow,
-  type Edge,
-  type Node,
-  type NodeProps,
-} from "@xyflow/react";
-import "@xyflow/react/dist/style.css";
-import { useEffect, useMemo } from "react";
+// Phase overview for runs without a declared logic graph. Only declared phases
+// are connected, and the cards inside them represent runtime agent sessions.
+import { Handle, MarkerType, Position, type Edge, type Node, type NodeProps, type Rect } from "@xyflow/react";
+import { useMemo } from "react";
 import type { WorkflowAgentStatus, WorkflowAgentView, WorkflowRunView } from "../../../../shared/workflows.ts";
 import { formatCount } from "../composer/usage-format.ts";
+import type { WorkflowGraphDirection } from "../../../../shared/workflow-graph-layout.ts";
+import { WorkflowGraphViewport } from "./WorkflowGraphViewport.tsx";
 import { agentDotStatus, type WorkflowDotStatus } from "./workflows-model.ts";
 
-const PHASE_W = 190;
 const AGENT_W = 166;
 const AGENT_H = 48;
 const PAD_X = 10;
+const PHASE_W = AGENT_W + 2 * PAD_X;
 const PAD_TOP = 27;
 const PAD_BOTTOM = 9;
 const GAP = 8;
-const COL_GAP = 42;
+const PHASE_GAP = 36;
 const EMPTY_PHASE_H = 46;
-const EDGE_STROKE = "var(--border-strong)";
+const EDGE_STROKE = "var(--text-3)";
 
 type PhaseData = {
   title: string;
@@ -57,6 +45,8 @@ function Anchors() {
     <>
       <Handle id="l" type="target" position={Position.Left} style={style} />
       <Handle id="r" type="source" position={Position.Right} style={style} />
+      <Handle id="t" type="target" position={Position.Top} style={style} />
+      <Handle id="b" type="source" position={Position.Bottom} style={style} />
     </>
   );
 }
@@ -105,25 +95,24 @@ function buildGraph(
   run: WorkflowRunView,
   noPhase: string,
   selectedAgent: number | null,
-): { nodes: FlowNode[]; edges: Edge[] } {
-  const phases = [...new Set(run.phases)];
-  const byPhase = new Map<string, WorkflowAgentView[]>();
-  if (run.agents.some((agent) => agent.phase === null) && !phases.includes(noPhase)) phases.unshift(noPhase);
+  vertical: boolean,
+): { nodes: FlowNode[]; edges: Edge[]; bounds: Rect } {
+  const phases = new Map<string | null, WorkflowAgentView[]>(run.phases.map((phase) => [phase, []]));
+  const declaredCount = phases.size;
   for (const agent of run.agents) {
-    const phase = agent.phase ?? noPhase;
-    if (!phases.includes(phase)) phases.push(phase);
-    const bucket = byPhase.get(phase);
+    const bucket = phases.get(agent.phase);
     if (bucket) bucket.push(agent);
-    else byPhase.set(phase, [agent]);
+    else phases.set(agent.phase, [agent]);
   }
 
   const nodes: FlowNode[] = [];
   const edges: Edge[] = [];
-  let x = 0;
+  let main = 0;
+  let maxHeight = 0;
+  let index = 0;
 
-  phases.forEach((phase, column) => {
-    const agents = byPhase.get(phase) ?? [];
-    const phaseId = `phase:${column}`;
+  for (const [phase, agents] of phases) {
+    const phaseId = `phase:${index}`;
     const height =
       agents.length === 0 ? EMPTY_PHASE_H : PAD_TOP + agents.length * AGENT_H + GAP * (agents.length - 1) + PAD_BOTTOM;
     const done = agents.filter((agent) => agent.status === "done").length;
@@ -131,28 +120,31 @@ function buildGraph(
     nodes.push({
       id: phaseId,
       type: "phase",
-      position: { x, y: 0 },
-      style: { width: PHASE_W, height },
+      position: vertical ? { x: 0, y: main } : { x: main, y: 0 },
+      width: PHASE_W,
+      height,
       draggable: false,
       selectable: false,
+      focusable: false,
       data: {
-        title: phase,
+        title: phase ?? noPhase,
         meta: agents.length === 0 ? "" : `${done}/${agents.length}`,
-        active: phase === run.phase,
+        active: phase !== null && phase === run.phase,
       },
     });
 
-    if (column > 0) {
+    if (index > 0 && index < declaredCount) {
       edges.push({
-        id: `phase-edge:${column}`,
-        source: `phase:${column - 1}`,
+        id: `phase-edge:${index}`,
+        source: `phase:${index - 1}`,
         target: phaseId,
-        sourceHandle: "r",
-        targetHandle: "l",
+        sourceHandle: vertical ? "b" : "r",
+        targetHandle: vertical ? "t" : "l",
         type: "smoothstep",
-        animated: phase === run.phase,
+        selectable: false,
+        focusable: false,
         style: { stroke: EDGE_STROKE, strokeWidth: 1.5 },
-        markerEnd: { type: MarkerType.ArrowClosed, color: EDGE_STROKE, width: 14, height: 14 },
+        markerEnd: { type: MarkerType.ArrowClosed, color: EDGE_STROKE, width: 13, height: 13 },
       });
     }
 
@@ -163,8 +155,10 @@ function buildGraph(
         parentId: phaseId,
         extent: "parent",
         position: { x: PAD_X, y: PAD_TOP + row * (AGENT_H + GAP) },
-        style: { width: AGENT_W, height: AGENT_H },
+        width: AGENT_W,
+        height: AGENT_H,
         draggable: false,
+        ariaLabel: agent.label,
         data: {
           agentId: agent.id,
           label: agent.label,
@@ -177,41 +171,34 @@ function buildGraph(
       });
     });
 
-    x += PHASE_W + COL_GAP;
-  });
+    index += 1;
+    maxHeight = Math.max(maxHeight, height);
+    main += (vertical ? height : PHASE_W) + PHASE_GAP;
+  }
 
-  return { nodes, edges };
-}
-
-function AutoFit({ signature }: { signature: string }) {
-  const { fitView } = useReactFlow();
-  useEffect(() => {
-    const frame = requestAnimationFrame(() => {
-      void fitView({ padding: 0.12, maxZoom: 1, duration: 180 });
-    });
-    return () => cancelAnimationFrame(frame);
-  }, [fitView, signature]);
-  return null;
+  const span = Math.max(0, main - PHASE_GAP);
+  const bounds = { x: 0, y: 0, width: vertical ? PHASE_W : span, height: vertical ? span : maxHeight };
+  return { nodes, edges, bounds };
 }
 
 export function WorkflowGraph({
   run,
   noPhase,
   emptyLabel,
+  direction,
   selectedAgent,
   onSelectAgent,
 }: {
   run: WorkflowRunView;
   noPhase: string;
   emptyLabel: string;
+  direction: WorkflowGraphDirection;
   selectedAgent: number | null;
   onSelectAgent(agentId: number): void;
 }) {
-  const { nodes, edges } = useMemo(() => buildGraph(run, noPhase, selectedAgent), [run, noPhase, selectedAgent]);
-  // Only membership changes the layout; usage ticks must not refit.
-  const signature = useMemo(
-    () => `${run.phases.join("|")}#${run.agents.map((agent) => `${agent.id}:${agent.phase ?? ""}`).join(",")}`,
-    [run.phases, run.agents],
+  const { nodes, edges, bounds } = useMemo(
+    () => buildGraph(run, noPhase, selectedAgent, direction === "vertical"),
+    [run, noPhase, selectedAgent, direction],
   );
 
   if (nodes.length === 0) {
@@ -223,25 +210,15 @@ export function WorkflowGraph({
   }
 
   return (
-    <div className="workflows-graph" data-testid="workflows-graph">
-      <ReactFlow
-        nodes={nodes}
-        edges={edges}
-        nodeTypes={nodeTypes}
-        fitView
-        fitViewOptions={{ padding: 0.12, maxZoom: 1 }}
-        minZoom={0.15}
-        maxZoom={1.6}
-        nodesDraggable={false}
-        nodesConnectable={false}
-        proOptions={{ hideAttribution: true }}
-        onNodeClick={(_event, node) => {
-          if (node.type === "agent") onSelectAgent((node.data as AgentData).agentId);
-        }}
-      >
-        <Background variant={BackgroundVariant.Dots} gap={18} size={1} color="var(--border)" />
-        <AutoFit signature={signature} />
-      </ReactFlow>
-    </div>
+    <WorkflowGraphViewport
+      bounds={bounds}
+      direction={direction}
+      nodes={nodes}
+      edges={edges}
+      nodeTypes={nodeTypes}
+      onNodeClick={(_event, node) => {
+        if (node.type === "agent") onSelectAgent(node.data.agentId);
+      }}
+    />
   );
 }

@@ -1427,6 +1427,16 @@ export interface StudioInvokeApi {
   /** 会话里的用户消息树：只读会话文件（不拉起进程，还没有会话文件时 nodes 为空）。 */
   getSessionTree(taskId: TaskId): Promise<SessionTreeView>;
   /**
+   * 这个任务的项目装了 omp-dynamic-workflows 插件吗（用户范围或项目范围）：只读 omp 的插件登记文件，不拉起进程、不调 CLI。
+   * 右上角的 workflow 面板入口只在装了以后出现，没装时面板永远是空的。
+   */
+  workflowsAvailable(taskId: TaskId): Promise<boolean>;
+  /**
+   * 这个任务会话的 workflow web console 地址（插件写在 run record 旁边，带进程内 token）；
+   * 没有、进程已退出或会话不匹配时为 null。面板里的「Web 控制台」按钮只在有地址时出现。
+   */
+  getWorkflowWebConsole(taskId: TaskId): Promise<string | null>;
+  /**
    * 从一条用户消息分叉出新任务，同项目、同工作目录（worktree 任务的分叉共用同一个 worktree）。
    * `entryId` 是会话条目 id（会话树面板的节点 `SessionTreeNode.entryId`），null 表示当前分支最后一条用户消息。
    * `mode`：`before-user` = 新任务的会话是这条消息之前的历史；`after-answer` = 到这条消息在当前分支上的回答为止（含回答）。
@@ -1956,6 +1966,8 @@ export const invokeNames = {
   listDirectory: true,
   listProjectFiles: true,
   getSessionTree: true,
+  workflowsAvailable: true,
+  getWorkflowWebConsole: true,
   forkTask: true,
   branchTask: true,
   labelTreeEntry: true,

@@ -5,10 +5,13 @@ import type { HandlerGroup } from "../../shared/ipc.ts";
 import { parseMarketplaceName, parsePluginAction, parsePluginName } from "../../shared/omp-output/plugins.ts";
 import { readyOmp } from "../omp-manager/index.ts";
 import { discoverPlugins, listPlugins, readPluginConfig, runPluginAction } from "../plugins/plugin-cli.ts";
+import { readSessionHeader } from "../session-info/session-header.ts";
 import { serviceCwd } from "../service/service-omp.ts";
 import { getTaskPool } from "../tasks/runtime.ts";
 import { runOmpCommand } from "../usage/usage-service.ts";
-import { IpcValidationError, parseProjectId } from "./validate.ts";
+import { workflowPluginInstalled } from "../workflows/plugin-status.ts";
+import { readWorkflowWebConsole } from "../workflows/workflow-web-console.ts";
+import { IpcValidationError, parseProjectId, parseTaskId } from "./validate.ts";
 
 /** 安装要拉仓库、装依赖，比查询慢得多；超时会杀掉进程并报错。 */
 const READ_TIMEOUT_MS = 2 * 60 * 1000;
@@ -38,7 +41,25 @@ function validated<T>(parse: (value: unknown) => T, value: unknown): T {
   }
 }
 
-export const pluginHandlers: HandlerGroup<"listPlugins" | "discoverPlugins" | "getPluginConfig" | "runPluginAction"> = {
+export const pluginHandlers: HandlerGroup<
+  | "listPlugins"
+  | "discoverPlugins"
+  | "getPluginConfig"
+  | "runPluginAction"
+  | "workflowsAvailable"
+  | "getWorkflowWebConsole"
+> = {
+  // 右上角的 workflow 入口要不要出现：只读 omp 的插件登记文件，看有没有装了并启用的 omp-dynamic-workflows。
+  workflowsAvailable: async (taskId) => workflowPluginInstalled((await getTaskPool()).taskCwd(parseTaskId(taskId))),
+  // 面板里的 Web 控制台按钮：读插件按会话写出的地址，校验会话和 pid；没有或过期时为 null。
+  getWorkflowWebConsole: async (taskId) => {
+    const pool = await getTaskPool();
+    const id = parseTaskId(taskId);
+    const sessionFile = pool.sessionFileOf(id);
+    if (sessionFile === null) return null;
+    const header = await readSessionHeader(sessionFile);
+    return (await readWorkflowWebConsole(pool.taskCwd(id), header?.id ?? null))?.url ?? null;
+  },
   listPlugins: async (projectId) => listPlugins(await omp(READ_TIMEOUT_MS, projectId)),
   discoverPlugins: async (marketplace) =>
     discoverPlugins(await omp(READ_TIMEOUT_MS), validated(parseMarketplaceName, marketplace)),
