@@ -3,7 +3,7 @@
 // the resolved absolute path; the primary modifier (Ctrl/Cmd) opens it in
 // Studio (or the system default app when Studio cannot preview it). A plain
 // right click shows the two-row Studio/system menu; primary+right opens it.
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
 import type { PathCandidate } from "../../../shared/path-links.ts";
 import { findPathCandidates, findWholePathCandidate } from "../../../shared/path-links.ts";
 import type { ResolvedPathLink, TaskId } from "../../../shared/ipc.ts";
@@ -12,6 +12,10 @@ import { openPathLinkInStudio, openPathLinkWithSystem } from "../features/file-p
 import { useT } from "../i18n/use-t.ts";
 import { useCopy } from "../ui/CopyGlyph.tsx";
 import { Menu } from "../ui/Menu.tsx";
+
+const NO_SUPPRESSED_PATHS: ReadonlySet<string> = new Set();
+/** 外层把「同一段文字里另一个更长路径的前缀文件夹」传下来（跨 Markdown token / TSP span）。 */
+export const PathLinkSuppressions = createContext<ReadonlySet<string>>(NO_SUPPRESSED_PATHS);
 
 function useResolvedPaths(taskId: TaskId, candidates: readonly PathCandidate[]): ReadonlyMap<string, ResolvedPathLink> {
   const [resolved, setResolved] = useState<ReadonlyMap<string, ResolvedPathLink>>(new Map());
@@ -56,17 +60,22 @@ export function PathText({
 }) {
   const t = useT();
   const { copied, copy } = useCopy();
+  const suppressed = useContext(PathLinkSuppressions);
   // Cmd on mac, Ctrl elsewhere; the same label is used in the hover title.
   const mod = shortcutLabel("Ctrl");
-  const fullCandidate = useMemo(() => (code ? findWholePathCandidate(text) : null), [text, code]);
+  const fullCandidate = useMemo(() => {
+    if (!code) return null;
+    const candidate = findWholePathCandidate(text);
+    return candidate !== null && !suppressed.has(candidate.text) ? candidate : null;
+  }, [text, code, suppressed]);
   const candidates = useMemo(() => {
-    const found = findPathCandidates(text);
+    const found = findPathCandidates(text).filter((candidate) => !suppressed.has(candidate.text));
     if (fullCandidate === null) return found;
     if (found.some((candidate) => candidate.start === fullCandidate.start && candidate.end === fullCandidate.end)) {
       return found;
     }
     return [fullCandidate, ...found];
-  }, [text, fullCandidate]);
+  }, [text, fullCandidate, suppressed]);
   const resolved = useResolvedPaths(taskId, candidates);
   const [menu, setMenu] = useState<{
     x: number;

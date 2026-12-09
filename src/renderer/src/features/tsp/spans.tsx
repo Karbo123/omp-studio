@@ -1,10 +1,10 @@
 // 样式片段的渲染（规范 Text and Code / Spans）：token 解析在 span-tokens.ts，颜色在 tsp.css 里映射到 tokens.css。
-import { Fragment, type ReactNode } from "react";
+import { Fragment, useMemo, type ReactNode } from "react";
 import type { TspSpan, TspText } from "../../../../shared/tsp/tsp.generated.ts";
 import { splitUrls } from "../../../../shared/tsp/linkify.ts";
-import { findPathCandidates } from "../../../../shared/path-links.ts";
+import { findPathCandidates, suppressedPathPrefixes, type PathCandidate } from "../../../../shared/path-links.ts";
 import { openHref } from "./actions.ts";
-import { PathText } from "../../markdown/PathText.tsx";
+import { PathLinkSuppressions, PathText } from "../../markdown/PathText.tsx";
 import { keycapLabel } from "./fmt.ts";
 import { spanTokens, cleanGlyphs } from "./span-tokens.ts";
 import { useTspContext } from "./tsp-context.ts";
@@ -124,16 +124,34 @@ function SpanView({ span }: { span: TspSpan }) {
 
 /** 一段文字：纯字符串，或一串带样式的片段。 */
 export function TspSpans({ text }: { text: TspText | undefined }) {
+  const suppressed = useMemo(() => {
+    const found: PathCandidate[] = [];
+    const add = (value: string) => found.push(...findPathCandidates(cleanGlyphs(value)));
+    if (typeof text === "string") add(text);
+    else {
+      for (const span of text ?? []) {
+        if (typeof span === "string") add(span);
+        else if (span.t !== "") add(span.t);
+      }
+    }
+    return suppressedPathPrefixes(found);
+  }, [text]);
   if (text === undefined) return null;
-  if (typeof text === "string") return <Linkified text={cleanGlyphs(text)} />;
+  if (typeof text === "string") {
+    return (
+      <PathLinkSuppressions.Provider value={suppressed}>
+        <Linkified text={cleanGlyphs(text)} />
+      </PathLinkSuppressions.Provider>
+    );
+  }
   return (
-    <>
+    <PathLinkSuppressions.Provider value={suppressed}>
       {text.map((span, index) => (
         <Fragment key={index}>
           {typeof span === "string" ? <Linkified text={cleanGlyphs(span)} /> : <SpanView span={span} />}
         </Fragment>
       ))}
-    </>
+    </PathLinkSuppressions.Provider>
   );
 }
 

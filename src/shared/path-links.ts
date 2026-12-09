@@ -37,6 +37,25 @@ function isPathLike(value: string, allowSpaces = false): boolean {
   return /\.[A-Za-z][A-Za-z0-9]{0,15}$/.test(value);
 }
 
+/** 去掉把整段包住的 Markdown 粗体/斜体星号（`**路径**`、`*路径*`）；路径自身的 `*` 不配对时不动。 */
+function stripEmphasis(value: string, start: number, end: number): { start: number; end: number } {
+  let left = start;
+  let right = end;
+  for (;;) {
+    const twoLeft = value.slice(left, left + 2);
+    const twoRight = value.slice(right - 2, right);
+    const oneLeft = value[left] ?? "";
+    const oneRight = value[right - 1] ?? "";
+    const pair = twoLeft === "**" && twoRight === "**" ? 2 : oneLeft === "*" && oneRight === "*" ? 1 : 0;
+    if (pair === 0) break;
+    left += pair;
+    right -= pair;
+    while (left < right && /\s/.test(value[left] ?? "")) left += 1;
+    while (right > left && /\s/.test(value[right - 1] ?? "")) right -= 1;
+  }
+  return { start: left, end: right };
+}
+
 function trim(
   value: string,
   start: number,
@@ -45,6 +64,7 @@ function trim(
 ): { text: string; start: number; end: number } | null {
   while (start < end && (LEADING.includes(value[start] ?? "") || value[start] === "@")) start += 1;
   while (end > start && TRAILING.includes(value[end - 1] ?? "")) end -= 1;
+  ({ start, end } = stripEmphasis(value, start, end));
   let text = value.slice(start, end).replace(LINE_SUFFIX, "");
   end = start + text.length;
   while (end > start && TRAILING.includes(value[end - 1] ?? "")) end -= 1;
@@ -83,10 +103,26 @@ function quotedCandidates(text: string): { found: PathCandidate[]; spans: [numbe
 
 /** True when `short` is a complete path-prefix of `long` (directory vs file inside it). */
 function pathPrefixOf(short: string, long: string): boolean {
-  if (long.length <= short.length || !long.startsWith(short)) return false;
-  if (/[\\/]$/.test(short)) return true;
-  const next = long[short.length];
-  return next === "/" || next === "\\";
+  const folder = short.replace(/\\/g, "/");
+  const file = long.replace(/\\/g, "/");
+  if (file.length <= folder.length || !file.startsWith(folder)) return false;
+  if (folder.endsWith("/")) return true;
+  return file[folder.length] === "/";
+}
+
+/**
+ * Folder candidates that are prefixes of a longer candidate. Markdown emphasis
+ * or TSP spans can put the full file and its folder in separate text nodes, so
+ * each node's `findPathCandidates` cannot see the other; callers pass this set
+ * down to suppress the shorter folder link.
+ */
+export function suppressedPathPrefixes(candidates: readonly PathCandidate[]): ReadonlySet<string> {
+  const texts = candidates.map((candidate) => candidate.text);
+  const suppressed = new Set<string>();
+  for (const text of texts) {
+    if (texts.some((other) => other !== text && pathPrefixOf(text, other))) suppressed.add(text);
+  }
+  return suppressed;
 }
 
 /**

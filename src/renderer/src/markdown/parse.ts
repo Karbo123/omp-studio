@@ -3,6 +3,12 @@
 import { htmlImagePlugin } from "./html-image.ts";
 import { mathPlugin } from "./math.ts";
 import MarkdownIt, { type Env } from "markdown-it";
+import {
+  findPathCandidates,
+  findWholePathCandidate,
+  suppressedPathPrefixes,
+  type PathCandidate,
+} from "../../../shared/path-links.ts";
 
 export type Token = ReturnType<InstanceType<typeof MarkdownIt>["parse"]>[number];
 
@@ -38,6 +44,27 @@ export interface MarkdownBlock {
   math: boolean;
   /** 整篇里的链接引用定义（`[x]: url`，可以定义在别的块里）：单独重解析这一块时要带上。没有定义时是 undefined。 */
   references: Env["references"];
+  /** 同一块里被更长路径覆盖的文件夹候选；跨 Markdown token 传给 PathText。 */
+  suppressedPaths: ReadonlySet<string>;
+}
+
+/** 一块里的所有路径候选：普通文字按 token 拆，行内代码整段按一个路径。 */
+function pathCandidatesOfTokens(tokens: readonly Token[]): PathCandidate[] {
+  const found: PathCandidate[] = [];
+  for (const token of tokens) {
+    if (token.type === "inline") {
+      for (const child of token.children ?? []) {
+        if (child.type === "text") found.push(...findPathCandidates(child.content));
+        else if (child.type === "code_inline") {
+          const candidate = findWholePathCandidate(child.content);
+          if (candidate !== null) found.push(candidate);
+        }
+      }
+    } else if (token.type === "text") {
+      found.push(...findPathCandidates(token.content));
+    }
+  }
+  return found;
 }
 
 const fenceClose = /^ {0,3}(`{3,}|~{3,})\s*$/;
@@ -124,6 +151,7 @@ function parseFrom(source: string, line: number, offset: number): { blocks: Mark
       closed: first.type === "fence" ? fenceClosed(src, first.markup) : true,
       math: hasMath(own),
       references: env.references,
+      suppressedPaths: suppressedPathPrefixes(pathCandidatesOfTokens(own)),
     });
     if (map) {
       while (cursorLine < map[0]) {

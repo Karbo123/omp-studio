@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { describe, expect, it } from "vitest";
-import { findPathCandidates, findWholePathCandidate } from "../src/shared/path-links.ts";
+import { findPathCandidates, findWholePathCandidate, suppressedPathPrefixes } from "../src/shared/path-links.ts";
 import { normalizePathInput, resolvePathLinks } from "../src/main/files/path-links.ts";
 
 describe("conversation path candidates", () => {
@@ -42,6 +42,18 @@ describe("conversation path candidates", () => {
       const text = `路径 ${quote}${full}${close} 你会匹配到 ${quote}${folder}${close}`;
       expect(findPathCandidates(text).map((item) => item.text)).toEqual([full]);
     }
+  });
+
+  it("strips Markdown emphasis wrapped around a path", () => {
+    const full = "../../dev-omp-studio-dynamic-workflows/omp-studio/test/workflow-model.test.ts";
+    expect(findPathCandidates(`**${full}**`).map((item) => item.text)).toEqual([full]);
+  });
+
+  it("suppresses a parent folder when the full file is a separate Markdown/TSP text node", () => {
+    const full = "../../dev-omp-studio-dynamic-workflows/omp-studio/test/workflow-model.test.ts";
+    const folder = "../../dev-omp-studio-dynamic-workflows/omp-studio/test";
+    const candidates = [...findPathCandidates(full), ...findPathCandidates(folder)];
+    expect([...suppressedPathPrefixes(candidates)]).toEqual([folder]);
   });
 
   it("strips line/range selectors from inline-code paths", () => {

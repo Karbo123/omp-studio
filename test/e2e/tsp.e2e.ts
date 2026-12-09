@@ -5226,3 +5226,39 @@ test("dynamic workflow 面板:显示本会话的 run、agent graph 和 subagent"
     await rm(sessionRoot, { recursive: true, force: true });
   }
 });
+
+test("对话里的完整文件路径优先于它的父文件夹（跨 Markdown token）", async () => {
+  test.setTimeout(120_000);
+  const fixtureRoot = await mkdtemp(path.join(os.tmpdir(), "omp path full "));
+  const fixture = path.join(fixtureRoot, "resume-full.jsonl");
+  const source = await readFile(path.join(root, "fixtures", "tsp", "resume.jsonl"), "utf8");
+  const relative = "../../dev-omp-studio-dynamic-workflows/omp-studio/test/workflow-model.test.ts";
+  const relativeFolder = "../../dev-omp-studio-dynamic-workflows/omp-studio/test";
+  await writeFile(fixture, source.replaceAll("**calc.py**", `**${relative}** 和 ${relativeFolder}`), "utf8");
+  const { launched, work, cleanup } = await start(fixture);
+  try {
+    const { page } = launched;
+    await page.evaluate(async () => {
+      const [project] = await globalThis.studio.listProjects();
+      await globalThis.studio.createTask({ projectId: project!.id });
+    });
+    const targetRoot = path.join(path.dirname(work), "dev-omp-studio-dynamic-workflows", "omp-studio", "test");
+    await mkdir(targetRoot, { recursive: true });
+    await writeFile(path.join(targetRoot, "workflow-model.test.ts"), "export const value = 1;\n", "utf8");
+    await openTaskRow(page);
+    const full = page.getByTestId("path-link").filter({ hasText: "workflow-model.test.ts" });
+    await expect(full).toHaveCount(1, { timeout: 30_000 });
+    await expect(full).toHaveAttribute("data-path", /workflow-model\.test\.ts$/);
+    await expect(
+      page.getByTestId("path-link").filter({ hasText: /^..\/..\/dev-omp-studio-dynamic-workflows\/omp-studio\/test$/ }),
+    ).toHaveCount(0);
+  } finally {
+    await cleanup();
+    await rm(fixtureRoot, { recursive: true, force: true, maxRetries: 10 });
+    await rm(path.join(path.dirname(work), "dev-omp-studio-dynamic-workflows"), {
+      recursive: true,
+      force: true,
+      maxRetries: 10,
+    });
+  }
+});

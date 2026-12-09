@@ -10,7 +10,7 @@ import { reportError } from "../ui/errors.ts";
 import { CodeBlock } from "./CodeBlock.tsx";
 import { LocalImage } from "./LocalImage.tsx";
 import { onCopyMath } from "./copy-math.ts";
-import { PathText } from "./PathText.tsx";
+import { PathLinkSuppressions, PathText } from "./PathText.tsx";
 import { splitMarks, type TextMark } from "./marks.ts";
 import { parseBlocks, parseStreaming, stabilizeStreaming, type BlockParse, type MarkdownBlock } from "./parse.ts";
 import { renderBlock, type RenderContext } from "./render.ts";
@@ -137,9 +137,11 @@ const Block = memo(
       [t, marks, katex, openFile, loadImage, pathTaskId],
     );
     return (
-      <div className="md-block" data-anchor>
-        {renderBlock(block, context)}
-      </div>
+      <PathLinkSuppressions.Provider value={block.suppressedPaths}>
+        <div className="md-block" data-anchor>
+          {renderBlock(block, context)}
+        </div>
+      </PathLinkSuppressions.Provider>
     );
   },
   // KaTeX 加载完只重画含公式的块。
