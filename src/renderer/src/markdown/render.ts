@@ -16,6 +16,10 @@ export interface RenderContext {
   renderCode?(props: { code: string; lang: string; closed: boolean }): ReactNode;
   /** 文字片段的渲染（TSP md.marks 在这里把字面标记包成 span）；缺省是原文。 */
   renderText?: ((text: string) => ReactNode) | undefined;
+  /** 正文里的路径候选；返回的节点自己检查存在性并处理 Ctrl+点击。 */
+  renderPathText?: ((text: string) => ReactNode) | undefined;
+  /** 行内代码里的路径候选；返回完整的 <code> 节点。 */
+  renderPathCode?: ((text: string) => ReactNode) | undefined;
   /** KaTeX 按需加载（Markdown.tsx 的 useKatex）；还没加载完时公式先按原文显示在 code 里。 */
   katex?: typeof Katex | null | undefined;
 }
@@ -121,16 +125,19 @@ function shortCode(content: string): boolean {
   return content.length < BREAK_MIN && !/\s/.test(content);
 }
 
-function renderInlineChildren(nodes: TreeNode[], ctx: RenderContext, inCell: boolean): ReactNode[] {
-  return nodes.map((node, index) => renderInline(node, index, ctx, inCell));
+function renderInlineChildren(nodes: TreeNode[], ctx: RenderContext, inCell: boolean, inLink = false): ReactNode[] {
+  return nodes.map((node, index) => renderInline(node, index, ctx, inCell, inLink));
 }
 
-function renderInline(node: TreeNode, key: number, ctx: RenderContext, inCell: boolean): ReactNode {
+function renderInline(node: TreeNode, key: number, ctx: RenderContext, inCell: boolean, inLink: boolean): ReactNode {
   const { token } = node;
-  const children = renderInlineChildren(node.children, ctx, inCell);
+  const children = renderInlineChildren(node.children, ctx, inCell, inLink || token.type === "link_open");
   const text = (content: ReactNode): ReactNode => (inCell ? breakIdentifiers(content) : content);
   switch (token.type) {
     case "text":
+      if (!inLink && ctx.renderPathText) return h(Fragment, { key }, ctx.renderPathText(token.content));
+      if (!inCell) return ctx.renderText ? h(Fragment, { key }, ctx.renderText(token.content)) : token.content;
+      return h(Fragment, { key }, breakIdentifiers(ctx.renderText ? ctx.renderText(token.content) : token.content));
     case "html_inline":
       if (!inCell) return ctx.renderText ? h(Fragment, { key }, ctx.renderText(token.content)) : token.content;
       return h(Fragment, { key }, breakIdentifiers(ctx.renderText ? ctx.renderText(token.content) : token.content));
@@ -139,6 +146,7 @@ function renderInline(node: TreeNode, key: number, ctx: RenderContext, inCell: b
     case "hardbreak":
       return h("br", { key });
     case "code_inline":
+      if (!inLink && ctx.renderPathCode) return h(Fragment, { key }, ctx.renderPathCode(token.content));
       return h(
         "code",
         { key, className: "md-code-inline", "data-nowrap": inCell && shortCode(token.content) ? "" : undefined },

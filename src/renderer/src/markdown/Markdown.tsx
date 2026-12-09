@@ -3,11 +3,14 @@
 import { memo, useEffect, useMemo, useRef, useSyncExternalStore, type ReactNode } from "react";
 import type Katex from "katex";
 import type { TFunction } from "../../../shared/i18n/index.ts";
+import type { TaskId } from "../../../shared/ipc.ts";
+import { findPathCandidates } from "../../../shared/path-links.ts";
 import { useT } from "../i18n/use-t.ts";
 import { reportError } from "../ui/errors.ts";
 import { CodeBlock } from "./CodeBlock.tsx";
 import { LocalImage } from "./LocalImage.tsx";
 import { onCopyMath } from "./copy-math.ts";
+import { PathText } from "./PathText.tsx";
 import { splitMarks, type TextMark } from "./marks.ts";
 import { parseBlocks, parseStreaming, stabilizeStreaming, type BlockParse, type MarkdownBlock } from "./parse.ts";
 import { renderBlock, type RenderContext } from "./render.ts";
@@ -61,24 +64,46 @@ function createContext(
   katex: KatexApi | null,
   openFile: ((href: string) => void) | undefined,
   loadImage: ((href: string) => Promise<string | null>) | undefined,
+  pathTaskId: TaskId | undefined,
 ): RenderContext {
+  const renderText =
+    marks === undefined || marks.length === 0
+      ? undefined
+      : (text: string) =>
+          splitMarks(text, marks).map((piece, index) =>
+            piece.className === undefined ? (
+              piece.text
+            ) : (
+              <span key={index} className={piece.className}>
+                {piece.text}
+              </span>
+            ),
+          );
   return {
     openLink: (href) => {
       window.studio.openExternal(href).catch((error: unknown) => reportError(t, error));
     },
     renderCode: ({ code, lang, closed }): ReactNode => <CodeBlock code={code} lang={lang} closed={closed} />,
-    renderText:
-      marks === undefined || marks.length === 0
+    renderText,
+    renderPathText:
+      pathTaskId === undefined
         ? undefined
         : (text) =>
-            splitMarks(text, marks).map((piece, index) =>
-              piece.className === undefined ? (
-                piece.text
-              ) : (
-                <span key={index} className={piece.className}>
-                  {piece.text}
-                </span>
-              ),
+            findPathCandidates(text).length === 0 ? (
+              (renderText ?? ((value: string) => value))(text)
+            ) : (
+              <PathText text={text} taskId={pathTaskId} renderPlain={renderText} />
+            ),
+    renderPathCode:
+      pathTaskId === undefined
+        ? undefined
+        : (text) =>
+            findPathCandidates(text).length === 0 ? (
+              <code className="md-code-inline">{text}</code>
+            ) : (
+              <code className="md-code-inline">
+                <PathText text={text} taskId={pathTaskId} code />
+              </code>
             ),
     katex,
     openFile,
@@ -97,6 +122,7 @@ const Block = memo(
     katex,
     openFile,
     loadImage,
+    pathTaskId,
   }: {
     block: MarkdownBlock;
     t: TFunction;
@@ -104,10 +130,11 @@ const Block = memo(
     katex: KatexApi | null;
     openFile: ((href: string) => void) | undefined;
     loadImage: ((href: string) => Promise<string | null>) | undefined;
+    pathTaskId: TaskId | undefined;
   }) {
     const context = useMemo(
-      () => createContext(t, marks, katex, openFile, loadImage),
-      [t, marks, katex, openFile, loadImage],
+      () => createContext(t, marks, katex, openFile, loadImage, pathTaskId),
+      [t, marks, katex, openFile, loadImage, pathTaskId],
     );
     return (
       <div className="md-block" data-anchor>
@@ -121,6 +148,7 @@ const Block = memo(
     prev.marks === next.marks &&
     prev.openFile === next.openFile &&
     prev.loadImage === next.loadImage &&
+    prev.pathTaskId === next.pathTaskId &&
     prev.block.src === next.block.src &&
     prev.block.closed === next.block.closed &&
     (prev.katex === next.katex || !next.block.math),
@@ -137,12 +165,14 @@ export function Markdown({
   marks,
   openFile,
   loadImage,
+  pathTaskId,
 }: {
   source: string;
   streaming?: boolean;
   marks?: readonly TextMark[] | undefined;
   openFile?: ((href: string) => void) | undefined;
   loadImage?: ((href: string) => Promise<string | null>) | undefined;
+  pathTaskId?: TaskId | undefined;
 }) {
   const t = useT();
   // 上一次流式解析的结果，给下一次增量解析复用；不在流式时清掉。
@@ -167,7 +197,16 @@ export function Markdown({
   return (
     <div className="md" data-streaming={streaming || undefined}>
       {blocks.map((block, index) => (
-        <Block key={index} block={block} t={t} marks={marks} katex={katex} openFile={openFile} loadImage={loadImage} />
+        <Block
+          key={index}
+          block={block}
+          t={t}
+          marks={marks}
+          katex={katex}
+          openFile={openFile}
+          loadImage={loadImage}
+          pathTaskId={pathTaskId}
+        />
       ))}
     </div>
   );

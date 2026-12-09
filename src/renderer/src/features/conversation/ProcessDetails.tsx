@@ -393,10 +393,10 @@ function ThinkingRow({ text }: { text: string }) {
 }
 
 /** 叙述：全文 Markdown（omp 的助手文字从不折叠）。 */
-function NarrationRow({ text }: { text: string }) {
+function NarrationRow({ text, taskId }: { text: string; taskId: TaskId }) {
   return (
     <div className="step-text step-say" data-anchor data-kind="narration">
-      <Markdown source={text} streaming={false} />
+      <Markdown source={text} streaming={false} pathTaskId={taskId} />
     </div>
   );
 }
@@ -424,7 +424,7 @@ export function ProcessDetails({
         ) : step.text.trim() === "" ? null : step.kind === "thinking" ? (
           <ThinkingRow key={step.key} text={step.text} />
         ) : (
-          <NarrationRow key={step.key} text={step.text} />
+          <NarrationRow key={step.key} text={step.text} taskId={taskId} />
         ),
       )}
     </div>

@@ -129,7 +129,14 @@ export function Md(props: NodeProps) {
   const loadImage = useCallback((href: string) => loadImageHref(href, { taskId }), [taskId]);
   return (
     <div {...nodeDomProps(props, "tsp-md")}>
-      <Markdown source={text} streaming={p.stream === true} marks={marks} openFile={openFile} loadImage={loadImage} />
+      <Markdown
+        source={text}
+        streaming={p.stream === true}
+        marks={marks}
+        openFile={openFile}
+        loadImage={loadImage}
+        pathTaskId={taskId}
+      />
     </div>
   );
 }

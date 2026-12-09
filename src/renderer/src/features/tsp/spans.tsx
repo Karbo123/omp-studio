@@ -2,7 +2,9 @@
 import { Fragment, type ReactNode } from "react";
 import type { TspSpan, TspText } from "../../../../shared/tsp/tsp.generated.ts";
 import { splitUrls } from "../../../../shared/tsp/linkify.ts";
+import { findPathCandidates } from "../../../../shared/path-links.ts";
 import { openHref } from "./actions.ts";
+import { PathText } from "../../markdown/PathText.tsx";
 import { keycapLabel } from "./fmt.ts";
 import { spanTokens, cleanGlyphs } from "./span-tokens.ts";
 import { useTspContext } from "./tsp-context.ts";
@@ -15,16 +17,22 @@ function keyId(text: string): string | null {
   return text.split("+").map(keycapLabel).join("");
 }
 
-/** 纯文字里的 http(s) 网址画成链接（omp 的 text 节点不带 href，如 `/trace` 的地址）；没有网址就是原文。 */
+/** 纯文字里的 http(s) 网址和存在的文件路径画成链接（omp 的 text 节点不带 href，如 `/trace` 的地址）；都没有就是原文。 */
 function Linkified({ text }: { text: string }) {
   const ctx = useTspContext();
   const pieces = splitUrls(text);
-  if (pieces === null) return <>{text}</>;
+  const withPaths = (value: string, key: number | string) =>
+    ctx !== null && findPathCandidates(value).length > 0 ? (
+      <PathText key={key} text={value} taskId={ctx.taskId} />
+    ) : (
+      <Fragment key={key}>{value}</Fragment>
+    );
+  if (pieces === null) return withPaths(text, "p");
   return (
     <>
       {pieces.map((piece, index) => {
         const url = piece.url;
-        if (url === undefined) return <Fragment key={index}>{piece.text}</Fragment>;
+        if (url === undefined) return withPaths(piece.text, index);
         const open = () => (ctx ? openHref(url, ctx) : void window.studio.openExternal(url));
         return (
           <a

@@ -45,8 +45,14 @@ describe("parseFilesTarget", () => {
     expect(parseFilesTarget({ kind: "defaultFolder" })).toEqual({ kind: "defaultFolder" });
     expect(parseFilesTarget({ kind: "defaultFolder", path: "C:\\Windows" })).toEqual({ kind: "defaultFolder" });
   });
-  it("未知 kind 和非对象被拒绝", () => {
-    expect(() => parseFilesTarget({ kind: "path", path: "C:\\" })).toThrow();
+  it("路径目标只接受本机绝对路径，未知 kind 和非对象被拒绝", () => {
+    expect(parseFilesTarget({ kind: "path", path: path.resolve(".") })).toEqual({
+      kind: "path",
+      path: path.resolve("."),
+    });
+    expect(() => parseFilesTarget({ kind: "path", path: "relative" })).toThrow();
+    expect(() => parseFilesTarget({ kind: "path", path: "\\\\server\\share" })).toThrow();
+    expect(() => parseFilesTarget({ kind: "unknown" })).toThrow();
     expect(() => parseFilesTarget("defaultFolder")).toThrow();
   });
 });

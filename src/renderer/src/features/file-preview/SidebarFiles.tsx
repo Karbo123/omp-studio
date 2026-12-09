@@ -2,7 +2,13 @@
 // 标题行（展开箭头 + 项目名、刷新）、任务有额外工作区目录时的根切换行、树；和上面的任务列表之间一条可拖的分隔线。
 // 点文件在右侧预览面板开一个标签；文件行的 @ 把 `@路径` 插进输入框。展开状态和高度占比存在外壳状态里（window-state.json）。
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
-import { limits, parseDraftKey, type TaskId, type TerminalKey } from "../../../../shared/ipc.ts";
+import {
+  limits,
+  parseDraftKey,
+  type ProjectFilesTarget,
+  type TaskId,
+  type TerminalKey,
+} from "../../../../shared/ipc.ts";
 import {
   commitSidebarFilesShare,
   defaultSidebarFilesShare,
@@ -11,18 +17,20 @@ import {
   useShellValue,
 } from "../../app/shell-store.ts";
 import { useT } from "../../i18n/use-t.ts";
-import { ChevronRight, Restart } from "../../icons.tsx";
+import { ChevronRight, Folder, Restart } from "../../icons.tsx";
 import { showView, useAppInfo, useMainView, useSelectedTaskId, useTask } from "../../store/index.ts";
-import { IconButton } from "../../ui/controls.tsx";
+import { Button, IconButton } from "../../ui/controls.tsx";
 import { fileMention } from "../composer/file-complete.ts";
 import { insertAtCaret } from "../composer/insert-into-draft.ts";
 import { isDefaultFolder } from "../empty/default-folder.ts";
 import { useProjectsState } from "../sidebar/projects-store.ts";
 import { useDraftTerminalKey } from "../terminal/index.ts";
 import { FileTree } from "./FileTree.tsx";
+import { baseName } from "./PreviewContent.tsx";
 import { WorkspaceRoots } from "./WorkspaceRoots.tsx";
 import { filesTarget } from "./files-target.ts";
-import { closeFilePreview, openTreeFile, usePreviewPanel } from "./preview-store.ts";
+import { clearLinkedFolder, useLinkedFolder } from "./linked-folder.ts";
+import { closeFilePreview, openFilePreview, openTreeFile, usePreviewPanel } from "./preview-store.ts";
 import { clearPendingRoot, selectRoot, usePendingRoot, useSelectedRoot } from "./roots-store.ts";
 import "./file-preview.css";
 
@@ -51,6 +59,7 @@ export function SidebarFiles() {
   const projects = useProjectsState().list;
   const chatsDir = useAppInfo()?.chatsDir ?? null;
   const open = useShellValue("sidebarFilesOpen");
+  const linkedFolder = useLinkedFolder(key);
   const share = useShellValue("sidebarFilesShare") ?? defaultSidebarFilesShare;
   const section = useRef<HTMLElement>(null);
   const drag = useRef<{ top: number; height: number } | null>(null);
@@ -74,29 +83,45 @@ export function SidebarFiles() {
     clearPendingRoot(key);
   }, [key, pendingRoot, dirs.length]);
 
-  const target = useMemo(() => {
+  const target = useMemo<ProjectFilesTarget>(() => {
+    if (linkedFolder !== null) return { kind: "path", path: linkedFolder };
     const base = filesTarget(key);
     return base.kind === "task" && treeRoot > 0 ? { ...base, root: treeRoot } : base;
-  }, [key, treeRoot]);
+  }, [key, treeRoot, linkedFolder]);
 
   // 预览面板正看着这棵树里的文件：对应的行高亮。
   const panel = usePreviewPanel();
   const shown = panel?.key === key ? panel.tabs.find((tab) => tab.id === panel.active) : undefined;
-  const selectedPath = shown?.kind === "file" && !shown.fromLink && (shown.root ?? 0) === treeRoot ? shown.path : null;
+  const selectedPath =
+    linkedFolder === null && shown?.kind === "file" && !shown.fromLink && (shown.root ?? 0) === treeRoot
+      ? shown.path
+      : null;
 
   // 文件的 @：任务目录（草稿是项目目录或默认文件夹）就是 omp 的 cwd，用相对路径；额外工作区目录里的用绝对路径（正斜杠，同文件附件）。
-  const mentionRoot = treeRoot > 0 ? dirs[treeRoot - 1]?.replaceAll("\\", "/").replace(/\/$/, "") : undefined;
+  const mentionRoot =
+    linkedFolder === null && treeRoot > 0 ? dirs[treeRoot - 1]?.replaceAll("\\", "/").replace(/\/$/, "") : undefined;
   // 树根的目录：任务是它的 cwd（开了 worktree 就是 worktree），草稿是项目目录或默认文件夹，额外根是那个目录。
   // 树按它挂、按它记展开状态：同一个文件夹里的任务切来切去，树不重挂，不会先空一下再画出来。
   const treePath =
-    (treeRoot > 0 ? dirs[treeRoot - 1] : taskId !== null ? task?.cwd : (project?.path ?? chatsDir)) ?? key;
-  const onMention = mentionRoot?.includes('"')
-    ? undefined
-    : (rel: string) =>
-        insertAtCaret(key as string as TaskId, fileMention(mentionRoot === undefined ? rel : `${mentionRoot}/${rel}`));
+    linkedFolder ??
+    (treeRoot > 0 ? dirs[treeRoot - 1] : taskId !== null ? task?.cwd : (project?.path ?? chatsDir)) ??
+    key;
+  const onMention =
+    linkedFolder !== null || mentionRoot?.includes('"')
+      ? undefined
+      : (rel: string) =>
+          insertAtCaret(
+            key as string as TaskId,
+            fileMention(mentionRoot === undefined ? rel : `${mentionRoot}/${rel}`),
+          );
 
   const onOpenFile = (path: string) => {
-    openTreeFile(key, path, treeRoot);
+    if (linkedFolder !== null) {
+      if (taskId === null) return;
+      openFilePreview(taskId, `${linkedFolder.replace(/[\\/]+$/, "")}/${path}`);
+    } else {
+      openTreeFile(key, path, treeRoot);
+    }
     // 预览面板只在对话页出现；窄窗口的抽屉盖着主区，收起来才看得见预览。
     if (view !== "conversation") showView("conversation");
     setDrawerOpen(false);
@@ -193,15 +218,26 @@ export function SidebarFiles() {
           </IconButton>
         )}
       </div>
-      {open && taskId !== null && (
-        <WorkspaceRoots
-          taskId={taskId}
-          cwd={task?.cwd ?? ""}
-          dirs={dirs}
-          root={treeRoot}
-          onSelect={(next) => selectRoot(key, next)}
-        />
-      )}
+      {open &&
+        (linkedFolder !== null ? (
+          <div className="file-preview-roots" data-testid="linked-folder-root">
+            <span className="file-preview-root" data-static="" aria-pressed="true" title={linkedFolder}>
+              <Folder size={12} />
+              <span>{baseName(linkedFolder)}</span>
+            </span>
+            <Button variant="quiet" size="sm" onClick={() => clearLinkedFolder(key)}>
+              {t("preview.backToTaskFolder")}
+            </Button>
+          </div>
+        ) : taskId !== null ? (
+          <WorkspaceRoots
+            taskId={taskId}
+            cwd={task?.cwd ?? ""}
+            dirs={dirs}
+            root={treeRoot}
+            onSelect={(next) => selectRoot(key, next)}
+          />
+        ) : null)}
       {open && (
         <FileTree
           key={treePath}

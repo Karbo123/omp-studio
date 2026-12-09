@@ -359,7 +359,7 @@ export function Doc(props: NodeProps) {
             }
           }}
         >
-          <Markdown source={text} openFile={openFile} loadImage={loadImage} />
+          <Markdown source={text} openFile={openFile} loadImage={loadImage} pathTaskId={taskId} />
         </div>
       )}
       {comments.length > 0 ? (

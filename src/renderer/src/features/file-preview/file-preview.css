@@ -551,3 +551,7 @@
   --btn-h: var(--control-h-xs);
   font-size: var(--fs-xs);
 }
+
+.file-preview-root[data-static] {
+  cursor: default;
+}

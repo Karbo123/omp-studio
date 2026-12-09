@@ -11,13 +11,13 @@ import { chatsDir } from "../tasks/chats-dir.ts";
 import { readPreviewFile } from "../files/preview-file.ts";
 import { parseOneOf, parseProjectId, parseRecord, parseString, parseTaskId } from "./validate.ts";
 import { parseRootIndex, rootDir } from "../files/task-roots.ts";
-import { isInside } from "./task-file-path.ts";
+import { assertLocalFilePath, isInside } from "./task-file-path.ts";
 
 const index = new ProjectFileIndex();
 
 export function parseFilesTarget(value: unknown): ProjectFilesTarget {
   const record = parseRecord(value, "target");
-  const kind = parseOneOf(record["kind"], "target.kind", ["task", "project", "defaultFolder"]);
+  const kind = parseOneOf(record["kind"], "target.kind", ["task", "project", "defaultFolder", "path"]);
   if (kind === "task") {
     const root = parseRootIndex(record["root"]);
     return root === 0
@@ -25,12 +25,18 @@ export function parseFilesTarget(value: unknown): ProjectFilesTarget {
       : { kind, taskId: parseTaskId(record["taskId"]), root };
   }
   if (kind === "project") return { kind, projectId: parseProjectId(record["projectId"]) };
+  if (kind === "path") {
+    const path = parseString(record["path"], "target.path", 2048);
+    assertLocalFilePath(path);
+    return { kind, path };
+  }
   return { kind };
 }
 
 /** 默认文件夹只读浏览，不为浏览建目录（终端和第一次发送才建）；还没建时列表为空、`@` 补全无候选。 */
 export async function targetCwd(target: ProjectFilesTarget): Promise<string> {
   if (target.kind === "defaultFolder") return chatsDir();
+  if (target.kind === "path") return target.path;
   const pool = await getTaskPool();
   if (target.kind === "task")
     return rootDir(pool.taskCwd(target.taskId), pool.taskWorkspaceDirs(target.taskId), target.root ?? 0);

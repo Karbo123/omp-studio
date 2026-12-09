@@ -348,3 +348,27 @@
 .md-diff-del {
   color: var(--diff-del-fg);
 }
+
+/* 对话里的路径链接：只有主进程确认存在的路径才加这个类。 */
+.md-path-link {
+  color: var(--link);
+  text-decoration: underline;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 2px;
+  border-radius: 2px;
+  cursor: pointer;
+}
+
+.md-path-link:hover {
+  background: var(--accent-soft);
+}
+
+.md-path-link:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.md-path-link-code {
+  color: inherit;
+  text-decoration-color: var(--link);
+}

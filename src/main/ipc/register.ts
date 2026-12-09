@@ -27,6 +27,7 @@ import { registerDropFolder } from "./drop-folder.ts";
 import { inputHistoryHandlers } from "./input-history-handlers.ts";
 import { registerComposerFilesChannel } from "./composer-files-handlers.ts";
 import { previewHandlers } from "./preview-handlers.ts";
+import { pathLinkHandlers } from "./path-link-handlers.ts";
 import { promptEnhanceHandlers } from "./prompt-enhance-handlers.ts";
 import { petHandlers } from "./pet-handlers.ts";
 import { assertTrustedSender } from "./validate.ts";
@@ -49,6 +50,7 @@ const handlers: InvokeHandlers = {
   ...terminalHandlers,
   ...fileHandlers,
   ...previewHandlers,
+  ...pathLinkHandlers,
   ...workspaceDirsHandlers,
   ...commandHandlers,
   ...integrationsHandlers,

@@ -18,6 +18,7 @@ import type {
   TokenUsage,
 } from "./omp-wire/rpc-wire.generated.ts";
 import type { ThemePreference } from "./themes.ts";
+import type { WorkflowRunView } from "./workflows.ts";
 import type {
   DraftGitInfo,
   GitCommitMessageResult,
@@ -105,7 +106,22 @@ type Unsubscribe = () => void;
 export type ProjectFilesTarget =
   | { kind: "task"; taskId: TaskId; root?: number }
   | { kind: "project"; projectId: ProjectId }
-  | { kind: "defaultFolder" };
+  | { kind: "defaultFolder" }
+  /** A folder opened from a conversation path link; local absolute path only. */
+  | { kind: "path"; path: string };
+
+/** A prose path after local resolution; missing candidates are returned too so the renderer can key results by input. */
+export interface ResolvedPathLink {
+  input: string;
+  path: string;
+  kind: "file" | "directory" | "missing";
+  /** Task workspace root index (0 = cwd, 1…n = extra roots) when the path is inside one. */
+  root: number | null;
+  /** Path relative to `root`, using `/`; null when outside every workspace root. */
+  relative: string | null;
+  /** Whether the Studio preview panel can render this file directly. */
+  previewable: boolean;
+}
 
 /** 文件树的一项（目录里的直接子项）；ignored = 被 .gitignore 忽略（界面调暗，不隐藏）。 */
 export interface DirEntry {
@@ -472,6 +488,11 @@ export interface TaskState {
    * `agent` 节点的 `stats.age` 一直是 0，用时由它补（shared/tsp/agent-hub.ts 的 trackAgentStarts）。没有为空表。
    */
   agentStartedAt: Readonly<Record<string, number>>;
+  /**
+   * 这个任务会话启动的 dynamic workflow 运行，来自 workflow 扩展写在磁盘上的
+   * run record（按 sessionId 过滤）；没有为空数组。
+   */
+  workflows: readonly WorkflowRunView[];
 }
 
 /** omp 的自动压缩（上下文圆环上的刻度和构成浮层里的说明）。百分数都是占上下文窗口的比例（0–100）。 */
@@ -1374,6 +1395,10 @@ export interface StudioInvokeApi {
   readPreviewFile(target: ProjectFilesTarget, relPath: string): Promise<PreviewFile>;
   /** 显式文件链接直接预览本机文件，不弹选择或授权；目录外只读，不改变文件树及自动图片的工作区限制。 */
   readLinkedPreviewFile(taskId: TaskId, path: string): Promise<PreviewFile>;
+  /** Resolve prose path candidates against the task cwd/workspace roots without reading file contents. */
+  resolvePathLinks(taskId: TaskId, paths: readonly string[]): Promise<ResolvedPathLink[]>;
+  /** Open an existing local file or folder with the OS default action (Ctrl+right-click menu row 2). */
+  openPathWithSystem(path: string): Promise<void>;
   /** 原生文件右键菜单：仅复制完整路径或在系统文件管理器中定位，不读取内容或授予目录权限。 */
   showFileContextMenu(target: ProjectFilesTarget, path: string): Promise<void>;
   /**
@@ -1923,6 +1948,8 @@ export const invokeNames = {
   openTaskFolder: true,
   readPreviewFile: true,
   readLinkedPreviewFile: true,
+  resolvePathLinks: true,
+  openPathWithSystem: true,
   showFileContextMenu: true,
   registerHtmlPreview: true,
   releaseHtmlPreview: true,
