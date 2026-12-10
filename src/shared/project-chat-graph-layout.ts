@@ -1,5 +1,5 @@
 // 项目会话图（Chat Graph）的布局：纯计算，渲染进程和单测共用。
-// 宏观上一条连续分支 = 一段 S 形阶跃 + 一条水平尾段；轮次只画在尾段的水平线上，分叉子曲线从父曲线某个轮次刻度的精确坐标出发。
+// 宏观上一条连续分支 = 一段固定倾角斜线 + 标准圆弧倒角 + 一条水平尾段；轮次只画在水平线上，分叉子曲线从父曲线某个轮次刻度的精确坐标出发。
 // 读法：当前选中任务所在会话在 lane 0，分叉向下方的新 lane 生长；同会话的分叉和跨会话子会话都各自起一条子曲线。
 // 收起一个分叉点 = 隐藏它的全部子孙（含跨会话子分支），曲线和刻度按剩下的轮次重排。
 import type { ProjectChatGraphNode, ProjectChatGraphView } from "./ipc.ts";
@@ -15,8 +15,32 @@ export const projectGraphMinCurveLength = 100;
 const projectGraphCurveEndPad = 12;
 /** 子曲线起点到第 1 个轮次的最小引导弧长，避免和父曲线分叉点刻度重叠。 */
 export const projectGraphCurveLead = 24;
+/** 端点圆点半径（画布和标题避让共用）。 */
+export const projectGraphEndpointRadius = 4.5;
+/** 标题在水平段左侧的内边距。 */
+const projectGraphTitlePaddingLeft = 8;
+const projectGraphTitlePaddingRight = 8;
 /** 弧长查找表的分段数（65 个采样点）。 */
 const projectGraphCurveSamples = 64;
+/** 分叉斜线固定倾角，及倒角基础半径。 */
+const projectGraphFilletAngle = Math.PI / 3;
+const projectGraphFilletBaseRadius = 20;
+
+/**
+ * 会话标题的显示文本：去掉 omp 标题槽开头的 Nerd Font 私有区图标、格式 / 控制字符和替换字符，
+ * 这些字符在 Studio 的字体里没有字形，会显示成 tofu 方块。
+ */
+export function projectGraphSessionTitle(title: string | null | undefined, fallback: string): string {
+  const raw = title?.trim() || fallback;
+  return raw.replace(/^[\s\p{Cc}\p{Cf}\p{Co}]+/u, "").replace(/^\uFFFD+/u, "") || fallback;
+}
+
+/** 仅用于布局阶段的宽度估算；画布会按实际 zoom 和 measureText 精确裁剪。 */
+function estimateTitleWidth(title: string): number {
+  let width = 0;
+  for (const char of title) width += (char.codePointAt(0) ?? 0) >= 0x2e80 ? 11 : 6.2;
+  return width;
+}
 
 export interface ProjectChatGraphPoint {
   x: number;
@@ -43,11 +67,7 @@ export interface ProjectChatGraphCubicSample {
   distance: number;
 }
 
-export interface ProjectChatGraphCubic {
-  p0: ProjectChatGraphPoint;
-  c1: ProjectChatGraphPoint;
-  c2: ProjectChatGraphPoint;
-  p1: ProjectChatGraphPoint;
+export interface ProjectChatGraphSampledPath {
   /** 曲线总弧长。 */
   length: number;
   /** 65 个采样点（含首尾），供弧长参数化用。 */
@@ -85,20 +105,28 @@ export interface ProjectChatGraphCurve {
   colorIndex: number;
   p0: ProjectChatGraphPoint;
   p1: ProjectChatGraphPoint;
-  c1: ProjectChatGraphPoint;
-  c2: ProjectChatGraphPoint;
-  /** 实际弧长（阶跃段 + 水平段）。 */
+  /** 圆弧起点。 */
+  arcStart: ProjectChatGraphPoint;
+  /** 圆弧半径。 */
+  arcRadius: number;
+  /** 圆弧与水平线的切点 x；水平段从这里向右延伸。 */
+  tangentX: number;
+  /** 实际弧长（斜线 + 圆弧 + 水平段）。 */
   length: number;
-  /** 阶跃结束、水平段开始的 x；根曲线 / 同 lane 曲线等于 p0.x。 */
-  flatStartX: number;
   /** 弧长采样点，供卡片避让等屏幕几何计算。 */
   samples: readonly ProjectChatGraphCubicSample[];
-  /** 阶跃结束后沿水平段显示的会话标题（已截断）。 */
+  /** 清洗后的完整会话标题；画布按当前缩放裁剪后显示。 */
   title: string;
-  /** 完整标题，放 `<title>` 里。 */
   titleFull: string;
-  titleX: number;
+  /** 标题布局起点，严格在 x_tangent 右侧（根曲线在左端点右侧）。 */
+  titleStartX: number;
   titleY: number;
+  /** 当前可用宽度；标题渲染不得越过曲线右端。 */
+  titleMaxWidth: number;
+  /** 标题在水平线上方（弯头内侧）还是下方。 */
+  titleAbove: boolean;
+  /** 和其他标题包围盒碰撞时隐藏次级标题。 */
+  titleHidden: boolean;
   /** 估算标题宽度，用来把 fitView 的边界算进去。 */
   titleWidth: number;
   ticks: ProjectChatGraphCurveTick[];
@@ -159,11 +187,6 @@ export function projectGraphCurveWidth(turns: number): number {
   return Math.min(640, Math.max(120, 80 + 28 * Math.sqrt(Math.max(1, turns))));
 }
 
-/** 分叉阶跃的横向宽度：半段 tanh 结束后剩下的水平段用来放刻度和标题。 */
-export function projectGraphCurveStepWidth(span: number): number {
-  return Math.min(160, Math.max(48, span * 0.42));
-}
-
 /** 鼠标附近刻度的平滑高度包络：0..1，中心 1，按水平距离向两侧高斯衰减。 */
 export function projectGraphTickEnvelope(horizontalDistance: number, sigma: number): number {
   if (!Number.isFinite(horizontalDistance) || sigma <= 0) return 0;
@@ -171,15 +194,15 @@ export function projectGraphTickEnvelope(horizontalDistance: number, sigma: numb
 }
 
 export interface ProjectGraphCurveGeometry {
-  c1: ProjectChatGraphPoint;
-  c2: ProjectChatGraphPoint;
-  flatStartX: number;
+  arcStart: ProjectChatGraphPoint;
+  arcRadius: number;
+  tangentX: number;
   length: number;
   samples: readonly ProjectChatGraphCubicSample[];
 }
 
 /**
- * 一条分支的几何：先一段以约 60° 切出的半段 tanh 阶跃到目标 lane，再保持水平到终点。
+ * 一条分支的几何：固定 60° 斜线 → 标准圆弧倒角 → 纯水平线。
  * 根曲线 / 同 lane 曲线没有阶跃，整条都是水平线。
  */
 export function buildProjectGraphCurveGeometry(
@@ -196,54 +219,61 @@ export function buildProjectGraphCurveGeometry(
     previous = point;
   };
   const horizontal = (): ProjectGraphCurveGeometry => {
-    const c1 = { x: p0.x + span / 3, y: p0.y };
-    const c2 = { x: p0.x + (span * 2) / 3, y: p0.y };
     for (let index = 0; index <= projectGraphCurveSamples; index += 1) {
       const t = index / projectGraphCurveSamples;
       push(t, { x: p0.x + span * t, y: p0.y });
     }
-    return { c1, c2, flatStartX: p0.x, length: distance, samples };
+    return { arcStart: p0, arcRadius: 0, tangentX: p0.x, length: distance, samples };
   };
   if (p0.y === p1.y || span <= 0) return horizontal();
 
-  const stepWidth = projectGraphCurveStepWidth(span);
-  const stepEnd = { x: p0.x + stepWidth, y: p1.y };
-  // 只取 tanh 第一象限：在分叉点以约 60° 直接切出，随后收敛为水平。
-  // c1 沿固定斜率 sqrt(3) 放在起点切线方向；无论跨度/高度差如何，起点角度都不变。
   const direction = Math.sign(p1.y - p0.y);
-  const tangentLength = Math.min(stepWidth * 0.5, Math.abs(p1.y - p0.y) / Math.sqrt(3));
-  const c1 = {
-    x: p0.x + Math.max(0.001, tangentLength),
-    y: p0.y + direction * Math.max(0.001, tangentLength) * Math.sqrt(3),
+  const dy = Math.abs(p1.y - p0.y);
+  // 斜线与目标水平线 y1 的虚拟交点；圆弧切点会落在这个交点右侧 R/√3。
+  const virtualX = p0.x + dy / Math.tan(projectGraphFilletAngle);
+  const diagonalLength = dy / Math.sin(projectGraphFilletAngle);
+  const horizontalRoom = Math.max(0, p1.x - virtualX);
+  const radius = Math.max(0, Math.min(projectGraphFilletBaseRadius, diagonalLength * 0.45, horizontalRoom * 0.4));
+  const tangentOffset = radius * Math.tan(projectGraphFilletAngle / 2);
+  const arcStart = {
+    x: virtualX - tangentOffset * Math.cos(projectGraphFilletAngle),
+    y: p1.y - direction * tangentOffset * Math.sin(projectGraphFilletAngle),
   };
-  const c2 = { x: stepEnd.x - stepWidth * 0.36, y: p1.y };
-  const step: ProjectChatGraphCubic = { p0, c1, c2, p1: stepEnd, length: 0, samples: [] };
-  const stepSamples = 32;
-  for (let index = 0; index <= stepSamples; index += 1) {
-    const t = index / stepSamples;
-    push(t * 0.66, index === 0 ? p0 : index === stepSamples ? stepEnd : cubicPoint(step, t));
+  const tangentX = virtualX + tangentOffset;
+  if (radius <= 0.01) {
+    push(0, p0);
+    push(0.5, { x: virtualX, y: p1.y });
+    push(1, p1);
+    return { arcStart: { x: virtualX, y: p1.y }, arcRadius: 0, tangentX: virtualX, length: distance, samples };
   }
+
+  // 斜线采样。
+  push(0, p0);
   for (let index = 1; index <= 16; index += 1) {
     const t = index / 16;
-    push(0.66 + t * 0.34, { x: stepEnd.x + (p1.x - stepEnd.x) * t, y: p1.y });
+    push(0.25 * t, { x: p0.x + (arcStart.x - p0.x) * t, y: p0.y + (arcStart.y - p0.y) * t });
   }
-  return { c1, c2, flatStartX: stepEnd.x, length: distance, samples };
-}
-
-function cubicPoint(curve: ProjectChatGraphCubic, t: number): ProjectChatGraphPoint {
-  const mt = 1 - t;
-  const a = mt * mt * mt;
-  const b = 3 * mt * mt * t;
-  const c = 3 * mt * t * t;
-  const d = t * t * t;
-  return {
-    x: a * curve.p0.x + b * curve.c1.x + c * curve.c2.x + d * curve.p1.x,
-    y: a * curve.p0.y + b * curve.c1.y + c * curve.c2.y + d * curve.p1.y,
-  };
+  // 圆弧采样：圆心在切点正上方/下方 R，起止角分别为 150° / 90°（向下弯）或 -150° / -90°（向上弯）。
+  const center = { x: tangentX, y: p1.y - direction * radius };
+  const startAngle = direction > 0 ? (5 * Math.PI) / 6 : (-5 * Math.PI) / 6;
+  const sweep = direction > 0 ? -projectGraphFilletAngle : projectGraphFilletAngle;
+  for (let index = 1; index <= 24; index += 1) {
+    const angle = startAngle + sweep * (index / 24);
+    push(0.25 + 0.5 * (index / 24), {
+      x: center.x + radius * Math.cos(angle),
+      y: center.y + radius * Math.sin(angle),
+    });
+  }
+  // 水平线采样。
+  for (let index = 1; index <= 16; index += 1) {
+    const t = index / 16;
+    push(0.75 + 0.25 * t, { x: tangentX + (p1.x - tangentX) * t, y: p1.y });
+  }
+  return { arcStart, arcRadius: radius, tangentX, length: distance, samples };
 }
 
 /** 弧长 s 处的点（按 LUT 线性插值）。 */
-export function projectGraphPointAtLength(curve: ProjectChatGraphCubic, s: number): ProjectChatGraphPoint {
+export function projectGraphPointAtLength(curve: ProjectChatGraphSampledPath, s: number): ProjectChatGraphPoint {
   const distance = Math.min(curve.length, Math.max(0, s));
   let lo = 0;
   let hi = curve.samples.length - 1;
@@ -263,10 +293,14 @@ export function projectGraphPointAtLength(curve: ProjectChatGraphCubic, s: numbe
   };
 }
 
-/** SVG path：S 形阶跃 + 水平尾段；根曲线的阶跃宽度为 0。 */
+/** SVG path：60° 斜线 → 圆形倒角 → 水平尾段；根曲线没有阶跃。 */
 export function projectGraphCurvePath(curve: ProjectChatGraphCurve): string {
-  if (curve.flatStartX <= curve.p0.x + 0.001) return `M ${curve.p0.x} ${curve.p0.y} L ${curve.p1.x} ${curve.p1.y}`;
-  return `M ${curve.p0.x} ${curve.p0.y} C ${curve.c1.x} ${curve.c1.y} ${curve.c2.x} ${curve.c2.y} ${curve.flatStartX} ${curve.p1.y} L ${curve.p1.x} ${curve.p1.y}`;
+  if (curve.arcRadius <= 0.01) {
+    return `M ${curve.p0.x} ${curve.p0.y} L ${curve.tangentX} ${curve.p1.y} L ${curve.p1.x} ${curve.p1.y}`;
+  }
+  // SVG sweep=1 是屏幕坐标的顺时针；向下弯的圆心在上方，从 150° 到 90° 需要逆时针，即 sweep=0。
+  const sweep = curve.p0.y < curve.p1.y ? 0 : 1;
+  return `M ${curve.p0.x} ${curve.p0.y} L ${curve.arcStart.x} ${curve.arcStart.y} A ${curve.arcRadius} ${curve.arcRadius} 0 0 ${sweep} ${curve.tangentX} ${curve.p1.y} L ${curve.p1.x} ${curve.p1.y}`;
 }
 
 /**
@@ -463,8 +497,8 @@ export function layoutProjectChatGraph(
     };
     const geometry = buildProjectGraphCurveGeometry(p0, p1);
     const isChild = parentCurve !== null;
-    // 刻度只在阶跃结束后的水平段上：不再沿弯曲段旋转法线。
-    const usableStart = geometry.flatStartX + (isChild ? projectGraphCurveLead : projectGraphCurveEndPad);
+    // 刻度只在倒角切点之后的水平段上。
+    const usableStart = geometry.tangentX + (isChild ? projectGraphCurveLead : projectGraphCurveEndPad);
     const usableEnd = p1.x - projectGraphCurveEndPad;
     const usable = Math.max(1, usableEnd - usableStart);
     const curveSpan = Math.max(1, p1.x - p0.x);
@@ -480,29 +514,15 @@ export function layoutProjectChatGraph(
       };
     });
 
-    // 标题贴着阶跃结束处，放在弯头的内侧：向下弯放线上方，向上弯 / 水平放线下方。
-    const rawTitle = sessionById.get(first.sessionId)?.title?.trim() || first.sessionId.slice(0, 8);
-    // omp 标题槽可能以图标/格式字符开头；浏览器对无字形字符会画 tofu。
-    const titleFull =
-      rawTitle.replace(/^[\s\p{Cc}\p{Cf}\p{Co}]+/u, "").replace(/^\uFFFD+/u, "") || first.sessionId.slice(0, 8);
-    let title = "";
-    let titleWidth = 0;
-    for (const char of titleFull) {
-      const width = (char.codePointAt(0) ?? 0) >= 0x2e80 ? 11 : 6.2;
-      if (titleWidth + width > 240) {
-        title += "…";
-        titleWidth += width;
-        break;
-      }
-      title += char;
-      titleWidth += width;
-    }
-    if (title === "") {
-      title = titleFull;
-      titleWidth = 48;
-    }
-    const titleX = geometry.flatStartX + 8;
-    const titleY = p0.y < p1.y ? p1.y - 18 : p1.y + 18;
+    const titleAbove = p0.y < p1.y;
+    const titleFull = projectGraphSessionTitle(sessionById.get(first.sessionId)?.title, first.sessionId.slice(0, 8));
+    // 标题从倒角切点（根曲线为左端点圆点）之后开始，最右不越过终点圆点。
+    const titleStartX =
+      geometry.tangentX +
+      (isChild ? projectGraphTitlePaddingLeft : projectGraphEndpointRadius + projectGraphTitlePaddingLeft);
+    const titleMaxWidth = Math.max(0, p1.x - projectGraphEndpointRadius - projectGraphTitlePaddingRight - titleStartX);
+    const titleWidth = Math.min(titleMaxWidth, estimateTitleWidth(titleFull));
+    const titleY = p1.y + (titleAbove ? -18 : 18);
     const curve: ProjectChatGraphCurve = {
       id: startKey,
       sessionId: first.sessionId,
@@ -516,16 +536,19 @@ export function layoutProjectChatGraph(
       crossSession: first.crossSession,
       p0,
       p1,
-      c1: geometry.c1,
-      c2: geometry.c2,
+      arcStart: geometry.arcStart,
+      arcRadius: geometry.arcRadius,
+      tangentX: geometry.tangentX,
       length: geometry.length,
-      flatStartX: geometry.flatStartX,
       samples: geometry.samples,
-      title,
+      title: titleFull,
       titleFull,
-      titleX,
+      titleStartX,
       titleY,
-      titleWidth: Math.max(40, titleWidth + 8),
+      titleMaxWidth,
+      titleAbove,
+      titleHidden: false,
+      titleWidth,
       ticks,
     };
     for (const [index, tick] of ticks.entries()) {
@@ -544,13 +567,31 @@ export function layoutProjectChatGraph(
   const startOrder = new Map(starts.map((key, index) => [key, index]));
   const curves = [...curveByStart.values()].sort((a, b) => (startOrder.get(a.id) ?? 0) - (startOrder.get(b.id) ?? 0));
 
+  // 同区域标题防重叠：先排激活分支，再排根/长子；次级标题和已有包围盒相交时直接隐藏。
+  const titleBoxes: { left: number; right: number; top: number; bottom: number }[] = [];
+  const titleOrder = [...curves].sort(
+    (a, b) => Number(b.active) - Number(a.active) || (startOrder.get(a.id) ?? 0) - (startOrder.get(b.id) ?? 0),
+  );
+  for (const curve of titleOrder) {
+    if (curve.titleWidth <= 0 || curve.titleMaxWidth <= 0) continue;
+    const left = curve.titleStartX;
+    const right = Math.min(left + curve.titleWidth, curve.p1.x - projectGraphEndpointRadius);
+    const top = curve.titleAbove ? curve.p1.y - 30 : curve.p1.y + 16;
+    const bottom = top + 15;
+    const collides = titleBoxes.some(
+      (box) => left < box.right && right > box.left && top < box.bottom && bottom > box.top,
+    );
+    if (collides) curve.titleHidden = true;
+    else titleBoxes.push({ left, right, top, bottom });
+  }
+
   let minX = Number.POSITIVE_INFINITY;
   let maxX = Number.NEGATIVE_INFINITY;
   let minY = Number.POSITIVE_INFINITY;
   let maxY = Number.NEGATIVE_INFINITY;
   for (const curve of curves) {
-    minX = Math.min(minX, curve.p0.x, curve.p1.x, curve.titleX);
-    maxX = Math.max(maxX, curve.p0.x, curve.p1.x, curve.titleX + curve.titleWidth);
+    minX = Math.min(minX, curve.p0.x, curve.p1.x, curve.titleStartX);
+    maxX = Math.max(maxX, curve.p0.x, curve.p1.x, curve.titleStartX + curve.titleWidth);
     minY = Math.min(minY, curve.p0.y, curve.p1.y, curve.titleY - 14);
     maxY = Math.max(maxY, curve.p0.y, curve.p1.y, curve.titleY + 14);
   }

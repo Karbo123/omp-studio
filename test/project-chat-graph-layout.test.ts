@@ -9,8 +9,8 @@ import {
   layoutProjectChatGraph,
   projectGraphCurveLead,
   projectGraphCurvePath,
-  projectGraphCurveStepWidth,
   projectGraphCurveWidth,
+  projectGraphEndpointRadius,
   projectGraphLaneHeight,
   projectGraphMinCurveLength,
   projectGraphPad,
@@ -193,19 +193,22 @@ describe("layoutProjectChatGraph", () => {
     const anchor = root.ticks.find((tick) => tick.nodeKey === "s1:u2")!;
     expect(child.p0.x).toBeCloseTo(anchor.point.x, 6);
     expect(child.p0.y).toBeCloseTo(anchor.point.y, 6);
-    // 阶跃结束后才放刻度：全部在水平尾段上，法线固定竖直。
-    expect(child.flatStartX).toBeGreaterThan(child.p0.x);
-    expect(child.ticks[0]!.point.x).toBeCloseTo(child.flatStartX + projectGraphCurveLead, 4);
+    // 圆弧切点之后才放刻度：全部在水平尾段上，法线固定竖直。
+    expect(child.tangentX).toBeGreaterThan(child.p0.x);
+    expect(child.ticks[0]!.point.x).toBeCloseTo(child.tangentX + projectGraphCurveLead, 4);
     expect(child.ticks.at(-1)!.point.x).toBeCloseTo(child.p1.x - 12, 4);
     expect(child.ticks.every((tick) => tick.point.y === child.p1.y)).toBe(true);
     expect(child.ticks[0]!.normal).toEqual({ x: 0, y: 1 });
-    // 标题贴着阶跃结束处的水平段，并放在弯头内侧。
+    // 标题从切点之后开始，并放在弯头内侧。
     expect(root.title).toBe("s1");
     expect(child.title).toBe("s2");
-    expect(child.titleX).toBeCloseTo(child.flatStartX + 8, 6);
-    expect(root.titleY).toBeCloseTo(root.p1.y + 18, 6);
-    expect(child.titleY).toBeCloseTo(child.p1.y - 18, 6);
+    expect(root.titleStartX).toBeCloseTo(root.p0.x + projectGraphEndpointRadius + 8, 6);
+    expect(child.titleStartX).toBeCloseTo(child.tangentX + 8, 6);
+    expect(root.titleAbove).toBe(false);
+    expect(child.titleAbove).toBe(true);
+    expect(child.titleMaxWidth).toBeCloseTo(child.p1.x - projectGraphEndpointRadius - 8 - child.titleStartX, 6);
     expect(child.titleWidth).toBeGreaterThan(0);
+    expect(projectGraphCurvePath(child)).toContain(`A ${child.arcRadius} ${child.arcRadius}`);
     expect(projectGraphCurvePath(child)).toContain(`L ${child.p1.x} ${child.p1.y}`);
     // 跨会话 fork 的两个 session 都是激活路径：实线、不同颜色。
     expect(root.active).toBe(true);
@@ -321,18 +324,17 @@ describe("layoutProjectChatGraph", () => {
 });
 
 describe("project graph curve geometry", () => {
-  it("分叉几何：tanh 半段以约 60° 切出，结束后接水平段", () => {
-    const geometry = buildProjectGraphCurveGeometry({ x: 0, y: 100 }, { x: 200, y: 0 });
-    expect(geometry.flatStartX).toBeCloseTo(projectGraphCurveStepWidth(200), 6);
-    expect(geometry.flatStartX).toBeGreaterThan(0);
+  it("分叉几何：60° 斜线、圆弧倒角，切点后接水平段", () => {
+    const geometry = buildProjectGraphCurveGeometry({ x: 0, y: 0 }, { x: 200, y: 100 });
+    expect(geometry.tangentX).toBeGreaterThan(0);
+    expect(geometry.arcRadius).toBeGreaterThan(0);
     expect(geometry.length).toBeGreaterThan(200);
-    expect(geometry.samples.at(-1)?.point).toEqual({ x: 200, y: 0 });
-    expect(geometry.samples.some((sample) => sample.point.y === 0)).toBe(true);
-    const startAngle = Math.atan2(100 - geometry.c1.y, geometry.c1.x) * (180 / Math.PI);
-    expect(startAngle).toBeCloseTo(60, 4);
-    // 改变终点跨度/高度差，起点切线仍固定为 60°。
-    const dragged = buildProjectGraphCurveGeometry({ x: 0, y: 100 }, { x: 500, y: 30 });
-    expect(Math.atan2(100 - dragged.c1.y, dragged.c1.x) * (180 / Math.PI)).toBeCloseTo(60, 4);
+    expect(geometry.samples.at(-1)?.point).toEqual({ x: 200, y: 100 });
+    const startSlope = (geometry.arcStart.y - 0) / (geometry.arcStart.x - 0);
+    expect(startSlope).toBeCloseTo(Math.tan(Math.PI / 3), 4);
+    // 倒角半径受斜线长度和水平余量限制。
+    const short = buildProjectGraphCurveGeometry({ x: 0, y: 0 }, { x: 100, y: 100 });
+    expect(short.arcRadius).toBeLessThanOrEqual(geometry.arcRadius);
   });
 
   it("标题去掉无字形的私有区/格式前缀，避免首字符 tofu", async () => {

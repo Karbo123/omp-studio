@@ -7,7 +7,7 @@ import type {
   ProjectChatGraphLayout,
   ProjectChatGraphLayoutNode,
 } from "../../../../shared/project-chat-graph-layout.ts";
-import { layoutProjectChatGraph } from "../../../../shared/project-chat-graph-layout.ts";
+import { layoutProjectChatGraph, projectGraphSessionTitle } from "../../../../shared/project-chat-graph-layout.ts";
 import { selectTask, useSelectedTaskId } from "../../store/index.ts";
 import { Search } from "../../icons.tsx";
 import { useT } from "../../i18n/use-t.ts";
@@ -24,7 +24,8 @@ import { ChatGraphCanvas } from "./ChatGraphCanvas.tsx";
 import "./chat-graph.css";
 
 function sessionTitleOf(view: ProjectChatGraphView | null, sessionId: string): string {
-  return view?.sessions.find((session) => session.id === sessionId)?.title ?? sessionId.slice(0, 8);
+  const session = view?.sessions.find((item) => item.id === sessionId);
+  return projectGraphSessionTitle(session?.title, sessionId.slice(0, 8));
 }
 
 function ChatGraphDialog({ target, open, onExited }: { target: ChatGraphTarget; open: boolean; onExited(): void }) {
@@ -94,7 +95,13 @@ function ChatGraphDialog({ target, open, onExited }: { target: ChatGraphTarget; 
   );
 
   const titles = useMemo(
-    () => new Map((view?.sessions ?? []).map((session) => [session.id, session.title?.toLocaleLowerCase() ?? ""])),
+    () =>
+      new Map(
+        (view?.sessions ?? []).map((session) => [
+          session.id,
+          projectGraphSessionTitle(session.title, session.id.slice(0, 8)).toLocaleLowerCase(),
+        ]),
+      ),
     [view],
   );
   const matched = useMemo(() => {

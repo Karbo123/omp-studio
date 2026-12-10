@@ -61,6 +61,65 @@ function sessionColor(index: number): string {
   return `var(${laneColors[index % laneColors.length]})`;
 }
 
+/** 标题的屏幕字号：随缩放亚线性阻尼，避免放大后过大、缩小后不可读。 */
+function titleScreenFontSize(zoom: number): number {
+  return clamp(12 * zoom ** 0.3, 10, 13.5);
+}
+
+let titleMeasureContext: CanvasRenderingContext2D | null | undefined;
+let titleFontFamilyCache: string | null = null;
+const titleWidthCache = new Map<string, number>();
+
+function titleFontFamily(): string {
+  if (titleFontFamilyCache !== null) return titleFontFamilyCache;
+  const value =
+    typeof document === "undefined"
+      ? ""
+      : getComputedStyle(document.documentElement).getPropertyValue("--font-sans").trim();
+  titleFontFamilyCache = value || "sans-serif";
+  return titleFontFamilyCache;
+}
+
+function measureTitleWidth(text: string, screenFontSize: number): number {
+  const family = titleFontFamily();
+  const key = `${family}|${screenFontSize}|${text}`;
+  const cached = titleWidthCache.get(key);
+  if (cached !== undefined) return cached;
+  if (titleMeasureContext === undefined) {
+    titleMeasureContext = typeof document === "undefined" ? null : document.createElement("canvas").getContext("2d");
+  }
+  const context = titleMeasureContext;
+  if (context === null) return [...text].length * screenFontSize * 0.6;
+  context.font = `500 ${screenFontSize}px ${family}`;
+  const width = context.measureText(text).width;
+  if (titleWidthCache.size > 4096) titleWidthCache.clear();
+  titleWidthCache.set(key, width);
+  return width;
+}
+
+/** 按屏幕像素宽度裁剪标题；低于最小可读宽度时返回空字符串。 */
+function truncateTitle(title: string, maxWidth: number, screenFontSize: number): string {
+  if (maxWidth < 32 || title === "") return "";
+  if (measureTitleWidth(title, screenFontSize) <= maxWidth) return title;
+  const ellipsis = "…";
+  if (measureTitleWidth(ellipsis, screenFontSize) > maxWidth) return "";
+  const chars = [...title];
+  let low = 0;
+  let high = chars.length;
+  let best = 0;
+  while (low <= high) {
+    const middle = (low + high) >> 1;
+    const candidate = `${chars.slice(0, middle).join("")}${ellipsis}`;
+    if (measureTitleWidth(candidate, screenFontSize) <= maxWidth) {
+      best = middle;
+      low = middle + 1;
+    } else {
+      high = middle - 1;
+    }
+  }
+  return best === 0 ? "" : `${chars.slice(0, best).join("")}${ellipsis}`;
+}
+
 export interface ChatGraphCanvasProps {
   layout: ProjectChatGraphLayout;
   matched: ReadonlySet<string> | null;
@@ -507,20 +566,39 @@ export function ChatGraphCanvas(props: ChatGraphCanvasProps) {
                   pointerEvents="none"
                   className="chat-graph-curve"
                 />
-                <text
-                  className="chat-graph-session-title"
-                  x={curve.flatStartX + 8 / viewport.zoom}
-                  y={curve.p1.y + (curve.p0.y < curve.p1.y ? -18 : 18) / viewport.zoom}
-                  fontSize={11 / viewport.zoom}
-                  fill={sessionColor(curve.colorIndex)}
-                  opacity={opacity}
-                  aria-label={curve.titleFull}
-                  data-testid="chat-graph-session-title"
-                  data-session-id={curve.sessionId}
-                  pointerEvents="none"
-                >
-                  {curve.title}
-                </text>
+                {(() => {
+                  if (curve.titleHidden) return null;
+                  const screenFontSize = titleScreenFontSize(viewport.zoom);
+                  const displayTitle = truncateTitle(
+                    curve.titleFull,
+                    curve.titleMaxWidth * viewport.zoom,
+                    screenFontSize,
+                  );
+                  if (displayTitle === "") return null;
+                  const gap = 7 + (selectedCurve === curve.id ? 6 : 0);
+                  const titleY = curve.p1.y + (curve.titleAbove ? -gap : gap) / viewport.zoom;
+                  return (
+                    <text
+                      className="chat-graph-session-title"
+                      x={curve.titleStartX}
+                      y={titleY}
+                      fontSize={screenFontSize / viewport.zoom}
+                      dominantBaseline={curve.titleAbove ? "text-after-edge" : "text-before-edge"}
+                      fill={sessionColor(curve.colorIndex)}
+                      stroke="var(--bg-sunken)"
+                      strokeWidth={3 / viewport.zoom}
+                      strokeLinejoin="round"
+                      paintOrder="stroke"
+                      opacity={opacity}
+                      aria-label={curve.titleFull}
+                      data-testid="chat-graph-session-title"
+                      data-session-id={curve.sessionId}
+                      pointerEvents="none"
+                    >
+                      {displayTitle}
+                    </text>
+                  );
+                })()}
                 {curve.ticks.map((tick) => {
                   const node = nodeByKey.get(tick.nodeKey);
                   if (node === undefined || node.label === null) return null;
