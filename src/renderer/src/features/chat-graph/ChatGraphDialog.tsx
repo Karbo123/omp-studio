@@ -8,7 +8,7 @@ import type {
   ProjectChatGraphLayoutNode,
 } from "../../../../shared/project-chat-graph-layout.ts";
 import { layoutProjectChatGraph, projectGraphSessionTitle } from "../../../../shared/project-chat-graph-layout.ts";
-import { selectTask, useSelectedTaskId } from "../../store/index.ts";
+import { selectTask, useSelectedTaskId, useTasks } from "../../store/index.ts";
 import { Search } from "../../icons.tsx";
 import { useT } from "../../i18n/use-t.ts";
 import { Button, TextField } from "../../ui/controls.tsx";
@@ -32,6 +32,22 @@ function ChatGraphDialog({ target, open, onExited }: { target: ChatGraphTarget; 
   const t = useT();
   const selectedTaskId = useSelectedTaskId();
   const [view, setView] = useState<ProjectChatGraphView | null>(null);
+  const tasks = useTasks();
+  // 会话文件里的 title 可能为空，或者 Studio 改名后还没写回文件；任务标题是实时更新的，
+  // 在 Chat Graph 里优先用它，任务标题变化时布局和卡片标题一起重算。
+  const displayView = useMemo<ProjectChatGraphView | null>(() => {
+    if (view === null) return null;
+    const taskTitles = new Map(tasks.map((task) => [task.id, task.title] as const));
+    let changed = false;
+    const sessions = view.sessions.map((session) => {
+      if (session.taskId === null) return session;
+      const title = taskTitles.get(session.taskId);
+      if (title === undefined || title.trim() === "" || title === session.title) return session;
+      changed = true;
+      return { ...session, title };
+    });
+    return changed ? { ...view, sessions } : view;
+  }, [view, tasks]);
   const [error, setError] = useState<unknown>(null);
   const [query, setQuery] = useState("");
   const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(new Set());
@@ -83,26 +99,29 @@ function ChatGraphDialog({ target, open, onExited }: { target: ChatGraphTarget; 
 
   const focusedTaskId = target.taskId ?? selectedTaskId;
   const currentSessionId =
-    target.sessionId != null && view?.sessions.some((session) => session.id === target.sessionId)
+    target.sessionId != null && displayView?.sessions.some((session) => session.id === target.sessionId)
       ? target.sessionId
       : focusedTaskId === null
         ? null
-        : (view?.sessions.find((session) => session.taskId === focusedTaskId)?.id ?? null);
+        : (displayView?.sessions.find((session) => session.taskId === focusedTaskId)?.id ?? null);
 
   const layout = useMemo<ProjectChatGraphLayout | null>(
-    () => (view === null ? null : layoutProjectChatGraph({ ...view, currentSessionId }, collapsed, adjustments)),
-    [view, currentSessionId, collapsed, adjustments],
+    () =>
+      displayView === null
+        ? null
+        : layoutProjectChatGraph({ ...displayView, currentSessionId }, collapsed, adjustments),
+    [displayView, currentSessionId, collapsed, adjustments],
   );
 
   const titles = useMemo(
     () =>
       new Map(
-        (view?.sessions ?? []).map((session) => [
+        (displayView?.sessions ?? []).map((session) => [
           session.id,
           projectGraphSessionTitle(session.title, session.id.slice(0, 8)).toLocaleLowerCase(),
         ]),
       ),
-    [view],
+    [displayView],
   );
   const matched = useMemo(() => {
     if (layout === null) return null;
@@ -288,7 +307,7 @@ function ChatGraphDialog({ target, open, onExited }: { target: ChatGraphTarget; 
             busy={busy}
             fitToken={fitToken}
             adjustments={adjustments}
-            sessionTitleOf={(sessionId) => sessionTitleOf(view, sessionId)}
+            sessionTitleOf={(sessionId) => sessionTitleOf(displayView, sessionId)}
             onAdjust={adjust}
             onFork={fork}
             onOpen={openNode}
@@ -305,7 +324,7 @@ function ChatGraphDialog({ target, open, onExited }: { target: ChatGraphTarget; 
           <span className="chat-graph-hint-text">
             {hovered === null
               ? t("tree.chatGraphHint")
-              : `${sessionTitleOf(view, hovered.sessionId)} · #${hovered.turn} ${hovered.text}`}
+              : `${sessionTitleOf(displayView, hovered.sessionId)} · #${hovered.turn} ${hovered.text}`}
           </span>
         </p>
       </div>

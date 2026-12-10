@@ -256,7 +256,8 @@ for (const viewport of [
       // 初始两条曲线：主线 s1:u1 和 u2 分出的 s1:u4。
       await expect(page.getByTestId("chat-graph-curve")).toHaveCount(2);
       await expect(page.getByTestId("chat-graph-session-title")).toHaveCount(2);
-      await expect(page.getByTestId("chat-graph-session-title").first()).toContainText("Graph root session");
+      // 会话文件的 title 可能为空 / 过期；任务标题优先，且任务标题变化会实时覆盖。
+      await expect(page.getByTestId("chat-graph-session-title").first()).toContainText("Graph task");
       const rootCurve = page.locator('[data-testid="chat-graph-curve"][data-curve-id="s1:u1"]');
       const oldBranch = page.locator('[data-testid="chat-graph-curve"][data-curve-id="s1:u4"]');
       await expect(rootCurve).toHaveCount(1);
