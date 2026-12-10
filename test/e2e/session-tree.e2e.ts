@@ -109,6 +109,10 @@ test("/tree：studio 的会话树面板列出会话文件里的用户消息；�
     await expect(nodes.nth(2)).toContainText(BETA_TEXT);
     await expect(nodes.nth(1)).toHaveAttribute("data-kind", "assistant");
     await expect(nodes.nth(1)).toHaveAttribute("aria-selected", "false");
+    // Turn 标签只出现在 User Input 的左上角；同一 Turn 的 User Input / AI Output 共用左侧竖线。
+    await expect(panel.getByTestId("session-tree-turn")).toHaveText(["Turn 1", "Turn 2"]);
+    await expect(panel.getByTestId("session-tree-turn-rail")).toHaveCount(4);
+    await expect(panel.getByTestId("session-tree-ai-badge")).toHaveCount(0);
     // 最后一条是当前位置（合并后的 AI Output），光标停在它上面。
     await expect(nodes.nth(3)).toHaveAttribute("data-current", "true");
     await expect(nodes.nth(3)).toHaveAttribute("aria-selected", "true");

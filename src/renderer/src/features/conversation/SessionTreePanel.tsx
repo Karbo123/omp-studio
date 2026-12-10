@@ -66,6 +66,15 @@ function TreeDialog({ taskId, open, onExited }: { taskId: TaskId; open: boolean;
   }, [taskId, t]);
 
   const visible = useMemo(() => filterTreeNodes(nodes ?? [], query), [nodes, query]);
+  const turnOf = useMemo(() => {
+    const map = new Map<string, number>();
+    let turn = 0;
+    for (const node of nodes ?? []) {
+      if (node.kind === "user") turn += 1;
+      if (turn > 0 && (node.kind === "user" || node.kind === "assistant")) map.set(node.entryId, turn);
+    }
+    return map;
+  }, [nodes]);
   const count = visible.length;
   const target = visible[active];
   // 回溯会让当前对话里几轮离开（只对用户消息有意义）；0 轮时不提示。
@@ -294,6 +303,10 @@ function TreeDialog({ taskId, open, onExited }: { taskId: TaskId; open: boolean;
             >
               {visible.map((node, index) => {
                 const editing = labelEdit?.entryId === node.entryId ? labelEdit : null;
+                const turn = turnOf.get(node.entryId);
+                const nextTurn = index + 1 < visible.length ? turnOf.get(visible[index + 1]!.entryId) : undefined;
+                const turnStart = turn !== undefined && node.kind === "user";
+                const turnEnd = turn !== undefined && nextTurn !== turn;
                 return (
                   <div
                     key={node.entryId}
@@ -306,6 +319,9 @@ function TreeDialog({ taskId, open, onExited }: { taskId: TaskId; open: boolean;
                     data-branch={node.onCurrentBranch}
                     data-current={node.current}
                     data-kind={node.kind}
+                    data-turn={turn}
+                    data-turn-start={turnStart || undefined}
+                    data-turn-end={turnEnd || undefined}
                     data-testid="session-tree-node"
                     title={editing === null ? t("tree.copyMessage") : undefined}
                     style={{ "--indent": node.indent } as CSSProperties}
@@ -330,6 +346,14 @@ function TreeDialog({ taskId, open, onExited }: { taskId: TaskId; open: boolean;
                       });
                     }}
                   >
+                    {turn !== undefined && (
+                      <span className="tree-turn-rail" aria-hidden="true" data-testid="session-tree-turn-rail" />
+                    )}
+                    {turn !== undefined && node.kind === "user" && (
+                      <span className="tree-turn-label" data-testid="session-tree-turn">
+                        {t("tree.turnLabel", { turn })}
+                      </span>
+                    )}
                     {node.indent > 0 && (
                       <span className="tree-guides" aria-hidden="true">
                         {Array.from({ length: node.indent }, (_, level) => (
@@ -346,9 +370,6 @@ function TreeDialog({ taskId, open, onExited }: { taskId: TaskId; open: boolean;
                     )}
                     {node.kind === "branch_summary" && (
                       <Badge testId="session-tree-summary-badge">{t("tree.branchSummary")}</Badge>
-                    )}
-                    {node.kind === "assistant" && (
-                      <Badge testId="session-tree-ai-badge">{t("tree.assistantOutput")}</Badge>
                     )}
                     {editing !== null ? (
                       <span className="tree-label-edit" onClick={(event) => event.stopPropagation()}>

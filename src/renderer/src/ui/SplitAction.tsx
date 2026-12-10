@@ -55,7 +55,11 @@ export function SplitAction({
     },
   ];
   return (
-    <span className="ui-split-action" data-disabled={disabled || undefined}>
+    <span
+      className="ui-split-action"
+      data-variant={compact ? "compact" : variant}
+      data-disabled={disabled || undefined}
+    >
       {compact ? (
         <IconButton
           size={size}

@@ -499,14 +499,15 @@ describe("project graph curve geometry", () => {
     expect(layout.curves.find((curve) => curve.sessionId === "s2")?.title).toBe("Node");
   });
 
-  it("悬停刻度高度按水平距离高斯衰减：最近最高、两侧逐渐变短", () => {
-    const center = projectGraphTickEnvelope(0, 72);
-    const near = projectGraphTickEnvelope(24, 72);
-    const far = projectGraphTickEnvelope(96, 72);
-    const edge = projectGraphTickEnvelope(Number.POSITIVE_INFINITY, 72);
+  it("悬停刻度高度按刻度序号高斯衰减：第 8 个邻居的 STD 为 8", () => {
+    const center = projectGraphTickEnvelope(0, 8);
+    const near = projectGraphTickEnvelope(1, 8);
+    const far = projectGraphTickEnvelope(8, 8);
+    const edge = projectGraphTickEnvelope(Number.POSITIVE_INFINITY, 8);
     expect(center).toBe(1);
     expect(near).toBeLessThan(center);
     expect(far).toBeLessThan(near);
+    expect(far).toBeCloseTo(Math.exp(-0.5), 6);
     expect(edge).toBe(0);
   });
 

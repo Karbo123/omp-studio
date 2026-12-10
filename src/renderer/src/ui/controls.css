@@ -1741,7 +1741,7 @@
   display: inline-flex;
   align-items: center;
   flex: none;
-  gap: 2px;
+  gap: 0;
 }
 .ui-split-action > .ui-btn {
   border-top-right-radius: 0;
@@ -1751,8 +1751,40 @@
   width: 20px;
   min-width: 20px;
   padding: 0;
+  border: 1px solid var(--border);
+  border-left: 0;
   border-top-left-radius: 0;
   border-bottom-left-radius: 0;
+}
+/* 下三角跟主按钮共用底色 / 边框，视觉上是一个 split button。 */
+.ui-split-action[data-variant="secondary"] > .ui-icon-btn {
+  color: var(--text-2);
+  background: var(--bg-raised);
+  box-shadow: var(--shadow-xs);
+}
+.ui-split-action[data-variant="secondary"] > .ui-icon-btn:hover {
+  background: color-mix(in srgb, var(--bg-raised), var(--text) 5%);
+}
+.ui-split-action[data-variant="primary"] > .ui-icon-btn {
+  color: var(--text-on-primary);
+  background: var(--primary);
+  border-color: var(--primary);
+}
+.ui-split-action[data-variant="primary"] > .ui-icon-btn:hover,
+.ui-split-action[data-variant="primary"] > .ui-icon-btn[aria-expanded="true"] {
+  background: var(--primary-hover);
+  border-color: var(--primary-hover);
+}
+.ui-split-action[data-variant="quiet"] > .ui-icon-btn,
+.ui-split-action[data-variant="compact"] > .ui-icon-btn {
+  background: transparent;
+  box-shadow: none;
+  border-color: transparent;
+}
+/* 下三角只负责提示“还有选项”，比主图标小一档。 */
+.ui-split-action > .ui-icon-btn > svg {
+  width: 10px;
+  height: 10px;
 }
 .ui-split-action[data-disabled] {
   opacity: 0.55;

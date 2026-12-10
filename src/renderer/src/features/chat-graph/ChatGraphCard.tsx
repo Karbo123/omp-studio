@@ -4,7 +4,7 @@ import { useRef, useState } from "react";
 import type { TaskId } from "../../../../shared/ipc.ts";
 import type { ProjectChatGraphLayoutNode } from "../../../../shared/project-chat-graph-layout.ts";
 import { useTaskIdle, useTaskRunning } from "../../store/tasks-store.ts";
-import { Branch, Close, CopyIcon, Dots, Tag } from "../../icons.tsx";
+import { Close, CopyIcon, Dots, Tag } from "../../icons.tsx";
 import { useT } from "../../i18n/use-t.ts";
 import { Badge, Button, IconButton, TextField } from "../../ui/controls.tsx";
 import { Menu, type MenuAnchor, type MenuEntry } from "../../ui/Menu.tsx";
@@ -88,21 +88,6 @@ export function ChatGraphCard({
           : undefined;
   const menuItems: MenuEntry[] = [
     {
-      id: "branch",
-      label: t("tree.rewindInclude"),
-      note: t("tree.rewindIncludeTip"),
-      icon: <Branch size={14} />,
-      disabledReason: branchDisabled,
-      onSelect: () => onBranch(node, true, false),
-    },
-    {
-      id: "branch-exclude",
-      label: t("tree.rewindExclude"),
-      note: t("tree.rewindExcludeTip"),
-      disabledReason: branchDisabled,
-      onSelect: () => onBranch(node, false, false),
-    },
-    {
       id: "branch-summary",
       label: t("tree.chatGraphBranchSummary"),
       disabledReason: branchDisabled,
@@ -145,9 +130,9 @@ export function ChatGraphCard({
       <div className="chat-graph-card-head">
         <div className="chat-graph-card-title">
           <span className="chat-graph-card-session">{sessionTitle}</span>
-          <span className="chat-graph-card-turn">
-            #{node.turn} · {node.kind === "assistant" ? t("tree.assistantOutput") : t("tree.userInput")}
-          </span>
+          {node.kind === "user" && (
+            <span className="chat-graph-card-turn">{t("tree.turnLabel", { turn: node.turn })}</span>
+          )}
           {node.timestamp !== null && <span className="chat-graph-card-time">{stamp(node.timestamp)}</span>}
         </div>
         <div className="chat-graph-card-meta">
@@ -217,9 +202,11 @@ export function ChatGraphCard({
           disabled={forkBusy || (node.kind === "user" && !node.hasReply)}
           onSelect={(include) => onFork(node, include)}
         />
-        <Button size="sm" variant="quiet" testId="chat-graph-open" disabled={openBusy} onClick={() => onOpen(node)}>
-          {t("tree.chatGraphOpen")}
-        </Button>
+        {node.taskId === null && (
+          <Button size="sm" variant="quiet" testId="chat-graph-open" disabled={openBusy} onClick={() => onOpen(node)}>
+            {t("tree.chatGraphOpen")}
+          </Button>
+        )}
         <span className="chat-graph-card-grow" />
         <IconButton
           size="sm"

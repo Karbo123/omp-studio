@@ -53,6 +53,34 @@
 .tree-row[data-active="true"]::before {
   opacity: 1;
 }
+/* 同一个 Turn 的 User Input + AI Output 用左侧竖线连起来；Turn 标签只在 User Input 的左上角出现。 */
+.tree-row[data-turn] {
+  padding-left: calc(var(--space-3) + var(--indent, 0) * var(--space-4) + var(--space-2));
+}
+.tree-row[data-turn-start] {
+  margin-top: 14px;
+}
+.tree-turn-rail {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: calc(var(--space-2) + var(--indent, 0) * var(--space-4));
+  width: 1px;
+  background: var(--border);
+  border-radius: var(--radius-pill);
+  pointer-events: none;
+}
+.tree-turn-label {
+  position: absolute;
+  top: -10px;
+  left: calc(var(--space-2) + var(--indent, 0) * var(--space-4) + 6px);
+  color: var(--text-3);
+  font-size: var(--fs-2xs);
+  line-height: 1;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+  pointer-events: none;
+}
 /* 深层分叉的垂直缩进参考线（每级 --space-4） */
 .tree-guides {
   position: absolute;

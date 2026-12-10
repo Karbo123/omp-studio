@@ -215,10 +215,10 @@ export function projectGraphCurveWidth(turns: number): number {
   return Math.min(640, Math.max(120, 80 + 28 * Math.sqrt(Math.max(1, turns))));
 }
 
-/** 鼠标附近刻度的平滑高度包络：0..1，中心 1，按水平距离向两侧高斯衰减。 */
-export function projectGraphTickEnvelope(horizontalDistance: number, sigma: number): number {
-  if (!Number.isFinite(horizontalDistance) || sigma <= 0) return 0;
-  return Math.exp(-0.5 * (horizontalDistance / sigma) ** 2);
+/** 鼠标附近刻度的平滑高度包络：0..1，中心 1，按“刻度序号距离”向两侧高斯衰减。 */
+export function projectGraphTickEnvelope(indexDistance: number, sigma: number): number {
+  if (!Number.isFinite(indexDistance) || sigma <= 0) return 0;
+  return Math.exp(-0.5 * (indexDistance / sigma) ** 2);
 }
 
 export interface ProjectGraphCurveGeometry {

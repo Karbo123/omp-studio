@@ -259,6 +259,8 @@ for (const viewport of [
       // 初始两条曲线：主线 s1:u1 和 u2 分出的 s1:u4。
       await expect(page.getByTestId("chat-graph-curve")).toHaveCount(2);
       await expect(page.getByTestId("chat-graph-session-title")).toHaveCount(2);
+      // 常态只画曲线，不画任何轮次刻度；刻度在选中分支并悬停后才出现。
+      await expect(page.getByTestId("chat-graph-tick")).toHaveCount(0);
       await expect(page.getByTestId("chat-graph-node-label")).toContainText("milestone");
       // AI Output 也是图上的节点；点开时卡片标记 assistant。
       await page.getByTestId("chat-graph-search").fill("AI reply");
@@ -269,6 +271,8 @@ for (const viewport of [
       await expect(aiCard).toHaveAttribute("data-node-kind", "assistant");
       await expect(aiCard.getByTestId("chat-graph-rewind-more")).toBeVisible();
       await expect(aiCard.getByTestId("chat-graph-fork-after-more")).toBeVisible();
+      // 活动任务节点的“跳转至此”已足够；打开会话只留给未挂载的历史会话。
+      await expect(aiCard.getByTestId("chat-graph-open")).toHaveCount(0);
       await page.keyboard.press("Escape");
       await page.keyboard.press("Escape");
       await page.getByTestId("chat-graph-search").fill("");
@@ -346,6 +350,7 @@ for (const viewport of [
       await expect(page.locator('[data-testid="chat-graph-handle"][data-curve-id="s1:u1"]')).toHaveCount(2);
       const card = page.getByTestId("chat-graph-card");
       await expect(card).toBeVisible();
+      await expect(card).toContainText("Turn 2");
       await expect(card.getByTestId("chat-graph-card-text")).toContainText("Add the sidebar entry");
       await expect(card.getByTestId("chat-graph-fork-after")).toBeEnabled();
 

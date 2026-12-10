@@ -140,7 +140,6 @@ export function ChatGraphCanvas(props: ChatGraphCanvasProps) {
   const t = useT();
   const container = useRef<HTMLDivElement>(null);
   const [viewport, setViewport] = useState<Viewport>({ x: 0, y: 0, zoom: 1 });
-  const [pointer, setPointer] = useState<ProjectChatGraphPoint | null>(null);
   const [hoverTick, setHoverTick] = useState<string | null>(null);
   const [hoverHandle, setHoverHandle] = useState<{ curveId: string; end: "start" | "end" } | null>(null);
   const [selectedCurve, setSelectedCurve] = useState<string | null>(null);
@@ -336,7 +335,6 @@ export function ChatGraphCanvas(props: ChatGraphCanvasProps) {
       return;
     }
     const graph = graphOf(event.clientX, event.clientY);
-    setPointer(graph);
     const rect = container.current?.getBoundingClientRect();
     if (rect === undefined) return;
     let nextHandle: { curveId: string; end: "start" | "end" } | null = null;
@@ -386,7 +384,6 @@ export function ChatGraphCanvas(props: ChatGraphCanvasProps) {
 
   const onPointerLeave = () => {
     if (pan.current !== null || handleDrag !== null) return;
-    setPointer(null);
     setHoverTick(null);
     setHoverHandle(null);
   };
@@ -415,19 +412,19 @@ export function ChatGraphCanvas(props: ChatGraphCanvasProps) {
 
   const visibleTicks = useMemo(() => {
     if (selected === null) return [];
-    // 选中分支的时间轴铺满整段水平线：可见范围由曲线长度决定，不再用固定鼠标半径裁掉两端。
-    // 鼠标只控制高斯波包的高度，因此线两侧的空白 margin 也不会再固定成 140px。
-    const flatScreen = Math.max(1, (selected.p1.x - selected.tangentX) * viewport.zoom);
-    const sigmaScreen = Math.max(72, flatScreen * 0.32);
-    return selected.ticks.map((tick) => {
+    // 波包按“刻度序号”衰减，不按屏幕像素距离：鼠标停在第 k 个刻度时，
+    // 第 k±n 个刻度的高度是 exp(-0.5*(n/8)^2)，所以固定覆盖约 8 个相邻刻度。
+    const anchorKey = hoverTick ?? selectedTick;
+    const centerIndex = anchorKey === null ? -1 : selected.ticks.findIndex((tick) => tick.nodeKey === anchorKey);
+    return selected.ticks.flatMap((tick, index) => {
       const node = nodeByKey.get(tick.nodeKey);
       const always = tick.nodeKey === selectedTick || node?.label !== null || props.matched?.has(tick.nodeKey) === true;
-      const horizontalScreen =
-        pointer === null ? Number.POSITIVE_INFINITY : Math.abs(pointer.x - tick.point.x) * viewport.zoom;
-      const envelope = projectGraphTickEnvelope(horizontalScreen, sigmaScreen);
-      return { tick, node, alpha: 1, heightFactor: always ? 1 : 0.28 + 0.72 * envelope };
+      // 鼠标没停在选中曲线上时，不显示普通刻度；标签 / 搜索命中 / 已锁定刻度仍常驻。
+      if (centerIndex < 0 && !always) return [];
+      const envelope = centerIndex < 0 ? 0 : projectGraphTickEnvelope(Math.abs(index - centerIndex), 8);
+      return [{ tick, node, alpha: 1, heightFactor: always ? 1 : 0.12 + 0.88 * envelope }];
     });
-  }, [nodeByKey, pointer, props.matched, selected, selectedTick, viewport.zoom]);
+  }, [nodeByKey, hoverTick, props.matched, selected, selectedTick]);
 
   const searchTicks = useMemo(() => {
     if (props.matched === null) return [];
@@ -546,7 +543,7 @@ export function ChatGraphCanvas(props: ChatGraphCanvasProps) {
                       fill="none"
                       stroke={sessionColor(curve.colorHue)}
                       strokeWidth={9 / viewport.zoom}
-                      strokeLinecap="round"
+                      strokeLinecap="butt"
                       strokeDasharray={segment.active ? undefined : `${6 / viewport.zoom} ${5 / viewport.zoom}`}
                       opacity={0.16}
                       pointerEvents="none"
@@ -559,7 +556,7 @@ export function ChatGraphCanvas(props: ChatGraphCanvasProps) {
                     fill="none"
                     stroke={sessionColor(curve.colorHue)}
                     strokeWidth={(isSelected ? 3.5 : 2) / viewport.zoom}
-                    strokeLinecap="round"
+                    strokeLinecap="butt"
                     strokeDasharray={segment.active ? undefined : `${6 / viewport.zoom} ${5 / viewport.zoom}`}
                     opacity={opacity}
                     pointerEvents="none"
