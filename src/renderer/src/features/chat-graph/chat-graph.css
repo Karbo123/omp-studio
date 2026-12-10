@@ -70,6 +70,11 @@
     opacity var(--dur-fast) var(--ease-out),
     stroke-width var(--dur-fast) var(--ease-out);
 }
+.chat-graph-session-title {
+  font-family: var(--font-sans);
+  font-weight: var(--fw-medium);
+  user-select: none;
+}
 
 /* ── 轮次卡片 ── */
 .chat-graph-card-anchor {

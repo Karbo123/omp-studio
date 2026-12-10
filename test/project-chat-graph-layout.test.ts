@@ -5,16 +5,16 @@ import { describe, expect, it } from "vitest";
 import type { ProjectChatGraphView, TaskId } from "../src/shared/ipc.ts";
 import type { IndexedSession } from "../src/main/history/session-index.ts";
 import {
-  buildProjectGraphCubic,
+  buildProjectGraphCurveGeometry,
   layoutProjectChatGraph,
-  projectGraphCurveControls,
   projectGraphCurveLead,
+  projectGraphCurvePath,
+  projectGraphCurveStepWidth,
   projectGraphCurveWidth,
   projectGraphLaneHeight,
   projectGraphMinCurveLength,
   projectGraphPad,
-  projectGraphPointAtLength,
-  projectGraphTangentAtLength,
+  projectGraphTickEnvelope,
 } from "../src/shared/project-chat-graph-layout.ts";
 import { buildProjectChatGraph, type ProjectChatGraphDeps } from "../src/main/history/project-chat-graph.ts";
 import { parseSessionEntries } from "../src/main/tsp/session-tree-file.ts";
@@ -193,8 +193,20 @@ describe("layoutProjectChatGraph", () => {
     const anchor = root.ticks.find((tick) => tick.nodeKey === "s1:u2")!;
     expect(child.p0.x).toBeCloseTo(anchor.point.x, 6);
     expect(child.p0.y).toBeCloseTo(anchor.point.y, 6);
-    expect(child.ticks[0]!.u * child.length).toBeCloseTo(projectGraphCurveLead, 3);
-    expect(child.ticks.at(-1)!.u * child.length).toBeCloseTo(child.length - 12, 3);
+    // 阶跃结束后才放刻度：全部在水平尾段上，法线固定竖直。
+    expect(child.flatStartX).toBeGreaterThan(child.p0.x);
+    expect(child.ticks[0]!.point.x).toBeCloseTo(child.flatStartX + projectGraphCurveLead, 4);
+    expect(child.ticks.at(-1)!.point.x).toBeCloseTo(child.p1.x - 12, 4);
+    expect(child.ticks.every((tick) => tick.point.y === child.p1.y)).toBe(true);
+    expect(child.ticks[0]!.normal).toEqual({ x: 0, y: 1 });
+    // 标题贴着阶跃结束处的水平段，并放在弯头内侧。
+    expect(root.title).toBe("s1");
+    expect(child.title).toBe("s2");
+    expect(child.titleX).toBeCloseTo(child.flatStartX + 8, 6);
+    expect(root.titleY).toBeCloseTo(root.p1.y + 24, 6);
+    expect(child.titleY).toBeCloseTo(child.p1.y - 24, 6);
+    expect(child.titleWidth).toBeGreaterThan(0);
+    expect(projectGraphCurvePath(child)).toContain(`L ${child.p1.x} ${child.p1.y}`);
     // 节点坐标就是曲线上的刻度中心。
     for (const node of layout.nodes) {
       const tick = layout.curves
@@ -284,24 +296,25 @@ describe("layoutProjectChatGraph", () => {
   });
 });
 
-describe("project graph cubic geometry", () => {
-  it("64 段弧长 LUT、水平退化、点/切线参数化", () => {
-    const cubic = buildProjectGraphCubic({ x: 0, y: 20 }, { x: 100, y: 20 });
-    expect(cubic.samples).toHaveLength(65);
-    expect(cubic.length).toBeCloseTo(100, 4);
-    expect(projectGraphPointAtLength(cubic, 0)).toEqual({ x: 0, y: 20 });
-    const middle = projectGraphPointAtLength(cubic, 50);
-    expect(middle.x).toBeCloseTo(50, 4);
-    expect(middle.y).toBeCloseTo(20, 4);
-    const tangent = projectGraphTangentAtLength(cubic, 50);
-    expect(tangent.x).toBeCloseTo(1, 4);
-    expect(tangent.y).toBeCloseTo(0, 4);
-    const controls = projectGraphCurveControls({ x: 0, y: 100 }, { x: 100, y: 0 });
-    expect(controls.c1).toEqual({ x: 22, y: 0 });
-    expect(controls.c2).toEqual({ x: 65, y: 0 });
-    // 终点在起点上方：起点切向量先向上（屏幕坐标 y 减小），不是先平行一段。
-    const bent = buildProjectGraphCubic({ x: 0, y: 100 }, { x: 100, y: 0 });
-    expect(projectGraphTangentAtLength(bent, 0).y).toBeLessThan(0);
+describe("project graph curve geometry", () => {
+  it("分叉几何：S 形阶跃结束后接水平段，弧长采样覆盖整条路径", () => {
+    const geometry = buildProjectGraphCurveGeometry({ x: 0, y: 100 }, { x: 200, y: 0 });
+    expect(geometry.flatStartX).toBeCloseTo(projectGraphCurveStepWidth(200), 6);
+    expect(geometry.flatStartX).toBeGreaterThan(0);
+    expect(geometry.length).toBeGreaterThan(200);
+    expect(geometry.samples.at(-1)?.point).toEqual({ x: 200, y: 0 });
+    expect(geometry.samples.some((sample) => sample.point.y === 0)).toBe(true);
+  });
+
+  it("悬停刻度高度按水平距离高斯衰减：最近最高、两侧逐渐变短", () => {
+    const center = projectGraphTickEnvelope(0, 72);
+    const near = projectGraphTickEnvelope(24, 72);
+    const far = projectGraphTickEnvelope(96, 72);
+    const edge = projectGraphTickEnvelope(Number.POSITIVE_INFINITY, 72);
+    expect(center).toBe(1);
+    expect(near).toBeLessThan(center);
+    expect(far).toBeLessThan(near);
+    expect(edge).toBe(0);
   });
 
   it("曲线初始跨度随轮次亚线性增长，并在上下限内", () => {

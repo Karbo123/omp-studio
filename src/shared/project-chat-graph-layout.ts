@@ -1,5 +1,5 @@
 // 项目会话图（Chat Graph）的布局：纯计算，渲染进程和单测共用。
-// 宏观上一条连续分支 = 一条三次贝塞尔曲线，轮次只是曲线上的刻度；分叉子曲线从父曲线某个轮次刻度的精确坐标出发。
+// 宏观上一条连续分支 = 一段 S 形阶跃 + 一条水平尾段；轮次只画在尾段的水平线上，分叉子曲线从父曲线某个轮次刻度的精确坐标出发。
 // 读法：当前选中任务所在会话在 lane 0，分叉向下方的新 lane 生长；同会话的分叉和跨会话子会话都各自起一条子曲线。
 // 收起一个分叉点 = 隐藏它的全部子孙（含跨会话子分支），曲线和刻度按剩下的轮次重排。
 import type { ProjectChatGraphNode, ProjectChatGraphView } from "./ipc.ts";
@@ -83,10 +83,20 @@ export interface ProjectChatGraphCurve {
   p1: ProjectChatGraphPoint;
   c1: ProjectChatGraphPoint;
   c2: ProjectChatGraphPoint;
-  /** 实际弧长。 */
+  /** 实际弧长（阶跃段 + 水平段）。 */
   length: number;
-  /** 65 个弧长采样点，供卡片避让等屏幕几何计算。 */
+  /** 阶跃结束、水平段开始的 x；根曲线 / 同 lane 曲线等于 p0.x。 */
+  flatStartX: number;
+  /** 弧长采样点，供卡片避让等屏幕几何计算。 */
   samples: readonly ProjectChatGraphCubicSample[];
+  /** 阶跃结束后沿水平段显示的会话标题（已截断）。 */
+  title: string;
+  /** 完整标题，放 `<title>` 里。 */
+  titleFull: string;
+  titleX: number;
+  titleY: number;
+  /** 估算标题宽度，用来把 fitView 的边界算进去。 */
+  titleWidth: number;
   ticks: ProjectChatGraphCurveTick[];
 }
 
@@ -145,19 +155,68 @@ export function projectGraphCurveWidth(turns: number): number {
   return Math.min(640, Math.max(120, 80 + 28 * Math.sqrt(Math.max(1, turns))));
 }
 
-/** 三次贝塞尔的控制点：终点在上/下时都先离开父曲线，再平滑收敛为水平；水平时退化为直线。 */
-export function projectGraphCurveControls(
+/** 分叉阶跃的横向宽度：S 弯结束后剩下的水平段用来放刻度和标题。 */
+export function projectGraphCurveStepWidth(span: number): number {
+  return Math.min(160, Math.max(48, span * 0.42));
+}
+
+/** 鼠标附近刻度的平滑高度包络：0..1，中心 1，按水平距离向两侧高斯衰减。 */
+export function projectGraphTickEnvelope(horizontalDistance: number, sigma: number): number {
+  if (!Number.isFinite(horizontalDistance) || sigma <= 0) return 0;
+  return Math.exp(-0.5 * (horizontalDistance / sigma) ** 2);
+}
+
+export interface ProjectGraphCurveGeometry {
+  c1: ProjectChatGraphPoint;
+  c2: ProjectChatGraphPoint;
+  flatStartX: number;
+  length: number;
+  samples: readonly ProjectChatGraphCubicSample[];
+}
+
+/**
+ * 一条分支的几何：先一段水平切线的 S 形阶跃到目标 lane，再保持水平到终点。
+ * 根曲线 / 同 lane 曲线没有阶跃，整条都是水平线。
+ */
+export function buildProjectGraphCurveGeometry(
   p0: ProjectChatGraphPoint,
   p1: ProjectChatGraphPoint,
-): { c1: ProjectChatGraphPoint; c2: ProjectChatGraphPoint } {
-  const dx = p1.x - p0.x;
-  const dy = p1.y - p0.y;
-  const k1 = dy === 0 ? 0.33 : 0.22;
-  const k2 = dy === 0 ? 0.66 : 0.65;
-  return {
-    c1: { x: p0.x + dx * k1, y: p1.y },
-    c2: { x: p0.x + dx * k2, y: p1.y },
+): ProjectGraphCurveGeometry {
+  const span = p1.x - p0.x;
+  const samples: ProjectChatGraphCubicSample[] = [];
+  let distance = 0;
+  let previous = p0;
+  const push = (t: number, point: ProjectChatGraphPoint): void => {
+    if (samples.length > 0) distance += Math.hypot(point.x - previous.x, point.y - previous.y);
+    samples.push({ t, point, distance });
+    previous = point;
   };
+  const horizontal = (): ProjectGraphCurveGeometry => {
+    const c1 = { x: p0.x + span / 3, y: p0.y };
+    const c2 = { x: p0.x + (span * 2) / 3, y: p0.y };
+    for (let index = 0; index <= projectGraphCurveSamples; index += 1) {
+      const t = index / projectGraphCurveSamples;
+      push(t, { x: p0.x + span * t, y: p0.y });
+    }
+    return { c1, c2, flatStartX: p0.x, length: distance, samples };
+  };
+  if (p0.y === p1.y || span <= 0) return horizontal();
+
+  const stepWidth = projectGraphCurveStepWidth(span);
+  const stepEnd = { x: p0.x + stepWidth, y: p1.y };
+  const c1 = { x: p0.x + stepWidth * 0.36, y: p0.y };
+  const c2 = { x: stepEnd.x - stepWidth * 0.36, y: p1.y };
+  const step: ProjectChatGraphCubic = { p0, c1, c2, p1: stepEnd, length: 0, samples: [] };
+  const stepSamples = 32;
+  for (let index = 0; index <= stepSamples; index += 1) {
+    const t = index / stepSamples;
+    push(t * 0.66, index === 0 ? p0 : index === stepSamples ? stepEnd : cubicPoint(step, t));
+  }
+  for (let index = 1; index <= 16; index += 1) {
+    const t = index / 16;
+    push(0.66 + t * 0.34, { x: stepEnd.x + (p1.x - stepEnd.x) * t, y: p1.y });
+  }
+  return { c1, c2, flatStartX: stepEnd.x, length: distance, samples };
 }
 
 function cubicPoint(curve: ProjectChatGraphCubic, t: number): ProjectChatGraphPoint {
@@ -170,37 +229,6 @@ function cubicPoint(curve: ProjectChatGraphCubic, t: number): ProjectChatGraphPo
     x: a * curve.p0.x + b * curve.c1.x + c * curve.c2.x + d * curve.p1.x,
     y: a * curve.p0.y + b * curve.c1.y + c * curve.c2.y + d * curve.p1.y,
   };
-}
-
-function cubicDerivative(curve: ProjectChatGraphCubic, t: number): ProjectChatGraphPoint {
-  const mt = 1 - t;
-  return {
-    x:
-      3 * mt * mt * (curve.c1.x - curve.p0.x) +
-      6 * mt * t * (curve.c2.x - curve.c1.x) +
-      3 * t * t * (curve.p1.x - curve.c2.x),
-    y:
-      3 * mt * mt * (curve.c1.y - curve.p0.y) +
-      6 * mt * t * (curve.c2.y - curve.c1.y) +
-      3 * t * t * (curve.p1.y - curve.c2.y),
-  };
-}
-
-/** 三次贝塞尔 + 64 段弧长 LUT。 */
-export function buildProjectGraphCubic(p0: ProjectChatGraphPoint, p1: ProjectChatGraphPoint): ProjectChatGraphCubic {
-  const { c1, c2 } = projectGraphCurveControls(p0, p1);
-  const curve: ProjectChatGraphCubic = { p0, c1, c2, p1, length: 0, samples: [] };
-  const samples: ProjectChatGraphCubicSample[] = [];
-  let previous = p0;
-  let distance = 0;
-  for (let index = 0; index <= projectGraphCurveSamples; index += 1) {
-    const t = index / projectGraphCurveSamples;
-    const point = index === 0 ? p0 : index === projectGraphCurveSamples ? p1 : cubicPoint(curve, t);
-    if (index > 0) distance += Math.hypot(point.x - previous.x, point.y - previous.y);
-    samples.push({ t, point, distance });
-    previous = point;
-  }
-  return { ...curve, length: distance, samples };
 }
 
 /** 弧长 s 处的点（按 LUT 线性插值）。 */
@@ -224,29 +252,10 @@ export function projectGraphPointAtLength(curve: ProjectChatGraphCubic, s: numbe
   };
 }
 
-/** 弧长 s 处的单位切向量。 */
-export function projectGraphTangentAtLength(curve: ProjectChatGraphCubic, s: number): ProjectChatGraphPoint {
-  const distance = Math.min(curve.length, Math.max(0, s));
-  let lo = 0;
-  let hi = curve.samples.length - 1;
-  while (lo < hi) {
-    const mid = (lo + hi) >> 1;
-    if (curve.samples[mid]!.distance < distance) lo = mid + 1;
-    else hi = mid;
-  }
-  const index = Math.max(1, lo);
-  const before = curve.samples[index - 1]!;
-  const after = curve.samples[index]!;
-  const span = after.distance - before.distance;
-  const t = span === 0 ? 0 : (distance - before.distance) / span;
-  const derivative = cubicDerivative(curve, before.t + (after.t - before.t) * t);
-  const length = Math.hypot(derivative.x, derivative.y);
-  return length === 0 ? { x: 1, y: 0 } : { x: derivative.x / length, y: derivative.y / length };
-}
-
-/** SVG path（三次贝塞尔）。 */
+/** SVG path：S 形阶跃 + 水平尾段；根曲线的阶跃宽度为 0。 */
 export function projectGraphCurvePath(curve: ProjectChatGraphCurve): string {
-  return `M ${curve.p0.x} ${curve.p0.y} C ${curve.c1.x} ${curve.c1.y} ${curve.c2.x} ${curve.c2.y} ${curve.p1.x} ${curve.p1.y}`;
+  if (curve.flatStartX <= curve.p0.x + 0.001) return `M ${curve.p0.x} ${curve.p0.y} L ${curve.p1.x} ${curve.p1.y}`;
+  return `M ${curve.p0.x} ${curve.p0.y} C ${curve.c1.x} ${curve.c1.y} ${curve.c2.x} ${curve.c2.y} ${curve.flatStartX} ${curve.p1.y} L ${curve.p1.x} ${curve.p1.y}`;
 }
 
 /**
@@ -436,24 +445,46 @@ export function layoutProjectChatGraph(
       x: p0.x + span,
       y: Math.max(projectGraphPad, projectGraphPad + last.lane * projectGraphLaneHeight + (adjustment.endDy ?? 0)),
     };
-    const cubic = buildProjectGraphCubic(p0, p1);
+    const geometry = buildProjectGraphCurveGeometry(p0, p1);
     const isChild = parentCurve !== null;
-    const usableStart = isChild ? projectGraphCurveLead : projectGraphCurveEndPad;
-    const usableEnd = cubic.length - projectGraphCurveEndPad;
+    // 刻度只在阶跃结束后的水平段上：不再沿弯曲段旋转法线。
+    const usableStart = geometry.flatStartX + (isChild ? projectGraphCurveLead : projectGraphCurveEndPad);
+    const usableEnd = p1.x - projectGraphCurveEndPad;
     const usable = Math.max(1, usableEnd - usableStart);
+    const curveSpan = Math.max(1, p1.x - p0.x);
     const ticks: ProjectChatGraphCurveTick[] = nodeKeys.map((nodeKey, index) => {
-      const distance =
+      const x =
         nodeKeys.length === 1 ? usableStart + usable / 2 : usableStart + (index / (nodeKeys.length - 1)) * usable;
-      const point = projectGraphPointAtLength(cubic, distance);
-      const tangent = projectGraphTangentAtLength(cubic, distance);
       return {
         nodeKey,
-        point,
-        tangent,
-        normal: { x: -tangent.y, y: tangent.x },
-        u: cubic.length === 0 ? 0 : distance / cubic.length,
+        point: { x, y: p1.y },
+        tangent: { x: 1, y: 0 },
+        normal: { x: 0, y: 1 },
+        u: (x - p0.x) / curveSpan,
       };
     });
+
+    // 标题贴着阶跃结束处，放在弯头的内侧：向下弯放线上方，向上弯 / 水平放线下方。
+    const titleFull = sessionById.get(first.sessionId)?.title?.trim() || first.sessionId.slice(0, 8);
+    let title = "";
+    let titleWidth = 0;
+    for (const char of titleFull) {
+      const width = (char.codePointAt(0) ?? 0) >= 0x2e80 ? 11 : 6.2;
+      if (titleWidth + width > 240) {
+        title += "…";
+        titleWidth += width;
+        break;
+      }
+      title += char;
+      titleWidth += width;
+    }
+    if (title === "") {
+      title = titleFull;
+      titleWidth = 48;
+    }
+    const titleX = geometry.flatStartX + 8;
+    // 24px 让开会跨过水平线的最长刻度（选中态 22px，两侧各 11px）。
+    const titleY = p0.y < p1.y ? p1.y - 24 : p1.y + 24;
     const curve: ProjectChatGraphCurve = {
       id: startKey,
       sessionId: first.sessionId,
@@ -465,10 +496,16 @@ export function layoutProjectChatGraph(
       crossSession: first.crossSession,
       p0,
       p1,
-      c1: cubic.c1,
-      c2: cubic.c2,
-      length: cubic.length,
-      samples: cubic.samples,
+      c1: geometry.c1,
+      c2: geometry.c2,
+      length: geometry.length,
+      flatStartX: geometry.flatStartX,
+      samples: geometry.samples,
+      title,
+      titleFull,
+      titleX,
+      titleY,
+      titleWidth: Math.max(40, titleWidth + 8),
       ticks,
     };
     for (const [index, tick] of ticks.entries()) {
@@ -492,10 +529,10 @@ export function layoutProjectChatGraph(
   let minY = Number.POSITIVE_INFINITY;
   let maxY = Number.NEGATIVE_INFINITY;
   for (const curve of curves) {
-    minX = Math.min(minX, curve.p0.x, curve.p1.x);
-    maxX = Math.max(maxX, curve.p0.x, curve.p1.x);
-    minY = Math.min(minY, curve.p0.y, curve.p1.y);
-    maxY = Math.max(maxY, curve.p0.y, curve.p1.y);
+    minX = Math.min(minX, curve.p0.x, curve.p1.x, curve.titleX);
+    maxX = Math.max(maxX, curve.p0.x, curve.p1.x, curve.titleX + curve.titleWidth);
+    minY = Math.min(minY, curve.p0.y, curve.p1.y, curve.titleY - 14);
+    maxY = Math.max(maxY, curve.p0.y, curve.p1.y, curve.titleY + 14);
   }
   const hasCurves = curves.length > 0 && Number.isFinite(minX);
   const width = hasCurves ? Math.max(projectGraphPad * 2, maxX - Math.min(0, minX) + projectGraphPad) : 0;

@@ -255,6 +255,8 @@ for (const viewport of [
       await expect(dialog).toBeVisible();
       // 初始两条曲线：主线 s1:u1 和 u2 分出的 s1:u4。
       await expect(page.getByTestId("chat-graph-curve")).toHaveCount(2);
+      await expect(page.getByTestId("chat-graph-session-title")).toHaveCount(2);
+      await expect(page.getByTestId("chat-graph-session-title").first()).toContainText("Graph root session");
       await expect(page.locator('[data-testid="chat-graph-curve"][data-curve-id="s1:u1"]')).toHaveCount(1);
       await expect(page.locator('[data-testid="chat-graph-curve"][data-curve-id="s1:u4"]')).toHaveCount(1);
       await page.getByTestId("chat-graph-dialog-close").click();

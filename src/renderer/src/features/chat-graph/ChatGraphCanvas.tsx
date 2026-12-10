@@ -14,6 +14,7 @@ import type { ForkMode } from "../../../../shared/ipc.ts";
 import {
   projectGraphCurvePath,
   projectGraphPointAtLength,
+  projectGraphTickEnvelope,
   type ProjectChatGraphCurve,
   type ProjectChatGraphCurveAdjustment,
   type ProjectChatGraphCurveTick,
@@ -367,7 +368,10 @@ export function ChatGraphCanvas(props: ChatGraphCanvasProps) {
           always || d <= (tickRadius * 0.75) / viewport.zoom
             ? 1
             : clamp((tickRadius / viewport.zoom - d) / ((tickRadius * 0.25) / viewport.zoom), 0, 1);
-        return { tick, node, visible, alpha };
+        const horizontal = pointer === null ? Number.POSITIVE_INFINITY : Math.abs(pointer.x - tick.point.x);
+        const sigma = 72 / viewport.zoom;
+        const envelope = projectGraphTickEnvelope(horizontal, sigma);
+        return { tick, node, visible, alpha, heightFactor: always ? 1 : 0.28 + 0.72 * envelope };
       })
       .filter((item) => item.visible);
   }, [nodeByKey, pointer, props.matched, selected, selectedTick, viewport.zoom]);
@@ -501,6 +505,20 @@ export function ChatGraphCanvas(props: ChatGraphCanvasProps) {
                   pointerEvents="none"
                   className="chat-graph-curve"
                 />
+                <text
+                  className="chat-graph-session-title"
+                  x={curve.flatStartX + 8 / viewport.zoom}
+                  y={curve.p1.y + (curve.p0.y < curve.p1.y ? -24 : 24) / viewport.zoom}
+                  fontSize={11 / viewport.zoom}
+                  fill={laneColor(curve.lane)}
+                  opacity={opacity}
+                  aria-label={curve.titleFull}
+                  data-testid="chat-graph-session-title"
+                  data-session-id={curve.sessionId}
+                  pointerEvents="none"
+                >
+                  {curve.title}
+                </text>
                 {curve.ticks.map((tick) => {
                   const node = nodeByKey.get(tick.nodeKey);
                   if (node === undefined || node.label === null) return null;
@@ -583,11 +601,11 @@ export function ChatGraphCanvas(props: ChatGraphCanvasProps) {
             ),
           )}
 
-          {visibleTicks.map(({ tick, alpha }) => {
+          {visibleTicks.map(({ tick, alpha, heightFactor }) => {
             const hot = hoverTick === tick.nodeKey;
             const locked = selectedTick === tick.nodeKey;
             const matched = props.matched?.has(tick.nodeKey) === true;
-            const length = (locked ? 22 : hot || matched ? 20 : 12) / viewport.zoom;
+            const length = ((locked ? 22 : hot || matched ? 20 : 12) * heightFactor) / viewport.zoom;
             const width = (locked ? 2.5 : hot || matched ? 2 : 1.5) / viewport.zoom;
             const color = locked
               ? laneColor(selected?.lane ?? 0)
@@ -602,6 +620,8 @@ export function ChatGraphCanvas(props: ChatGraphCanvasProps) {
                 data-graph-interactive
                 data-testid="chat-graph-tick"
                 data-node-key={tick.nodeKey}
+                data-tick-length={length}
+                data-tick-envelope={heightFactor}
               >
                 <line
                   x1={tick.point.x - tick.normal.x * (length / 2)}
