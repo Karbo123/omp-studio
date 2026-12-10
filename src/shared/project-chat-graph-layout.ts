@@ -35,6 +35,16 @@ export function projectGraphSessionTitle(title: string | null | undefined, fallb
   return raw.replace(/^[\s\p{Cc}\p{Cf}\p{Co}]+/u, "").replace(/^\uFFFD+/u, "") || fallback;
 }
 
+/** Session id → 稳定色相（0..359）。同一个会话每次打开、每个主题下色相都一致。 */
+export function projectGraphSessionHue(sessionId: string): number {
+  let hash = 2166136261;
+  for (let index = 0; index < sessionId.length; index += 1) {
+    hash ^= sessionId.charCodeAt(index);
+    hash = Math.imul(hash, 16777619);
+  }
+  return (hash >>> 0) % 360;
+}
+
 /** 仅用于布局阶段的宽度估算；画布会按实际 zoom 和 measureText 精确裁剪。 */
 function estimateTitleWidth(title: string): number {
   let width = 0;
@@ -110,8 +120,8 @@ export interface ProjectChatGraphCurve {
   crossSession: boolean;
   /** 曲线上是否至少有一段在当前生效路径上；逐段的实线/虚线看 `segments[].active`。 */
   active: boolean;
-  /** 会话颜色索引：同一个 session 的所有曲线共用，不同 session 分开。 */
-  colorIndex: number;
+  /** 会话色相：由 session id 哈希决定，同一个 session 的所有曲线共用。 */
+  colorHue: number;
   p0: ProjectChatGraphPoint;
   p1: ProjectChatGraphPoint;
   /** 圆弧起点。 */
@@ -148,7 +158,9 @@ export interface ProjectChatGraphLayoutNode {
   sessionId: string;
   taskId: ProjectChatGraphNode["taskId"];
   entryId: string;
-  /** 这条用户消息的时间戳（毫秒）；没有为 null。 */
+  /** user / assistant（合并后的 AI Output）。 */
+  kind: ProjectChatGraphNode["kind"];
+  /** 这条消息的时间戳（毫秒）；没有为 null。 */
   timestamp: number | null;
   /** 会话内第几条用户消息（1 起；收起分支也不变）。 */
   turn: number;
@@ -156,8 +168,13 @@ export interface ProjectChatGraphLayoutNode {
   turnIndex: number;
   /** 圆圈旁的摘要（中文 5 字 / 英文 10 字符，复用会话树的分支摘要口径）。 */
   summary: string;
-  /** 完整文字（悬停提示 / 消息卡片）。 */
+  /** 预览文字（悬停提示 / 消息卡片标题）。 */
   text: string;
+  /** 完整原文（复制 / 卡片正文）。 */
+  fullText?: string;
+  /** AI Output 合并区间边界。 */
+  firstEntryId?: string;
+  lastEntryId?: string;
   label: string | null;
   /** 会话最后一轮的结果（颜色点 / 状态）。 */
   status: ProjectChatGraphNode["lastTurn"];
@@ -348,6 +365,40 @@ function buildCurveSegments(
   return segments;
 }
 
+/**
+ * 只保留和指定会话连通的那一张图（跨会话 fork 的父子关系按无向连通分量处理）。
+ * 项目里互不相干的根会话不会混进当前会话的图；找不到会话时原样返回。
+ */
+export function filterProjectGraphComponent(view: ProjectChatGraphView, sessionId: string): ProjectChatGraphView {
+  const sessionIds = new Set(view.sessions.map((session) => session.id));
+  if (!sessionIds.has(sessionId)) return view;
+  const sessionById = new Map(view.sessions.map((session) => [session.id, session]));
+  const children = new Map<string, string[]>();
+  for (const session of view.sessions) {
+    if (session.parentId === null || !sessionIds.has(session.parentId)) continue;
+    const siblings = children.get(session.parentId);
+    if (siblings === undefined) children.set(session.parentId, [session.id]);
+    else siblings.push(session.id);
+  }
+  const included = new Set<string>();
+  const stack = [sessionId];
+  while (stack.length > 0) {
+    const id = stack.pop();
+    if (id === undefined || included.has(id)) continue;
+    included.add(id);
+    const session = sessionById.get(id);
+    if (session?.parentId !== null && session?.parentId !== undefined && sessionIds.has(session.parentId)) {
+      stack.push(session.parentId);
+    }
+    stack.push(...(children.get(id) ?? []));
+  }
+  const sessions = view.sessions.filter((session) => included.has(session.id));
+  const nodes = view.nodes.filter((node) => included.has(node.sessionId));
+  const nodeKeys = new Set(nodes.map((node) => node.nodeKey));
+  const edges = view.edges.filter((edge) => nodeKeys.has(edge.source) && nodeKeys.has(edge.target));
+  return { ...view, sessions, nodes, edges };
+}
+
 /** SVG path：60° 斜线 → 圆形倒角 → 水平尾段；根曲线没有阶跃。 */
 export function projectGraphCurvePath(curve: ProjectChatGraphCurve): string {
   if (curve.arcRadius <= 0.01) {
@@ -371,11 +422,6 @@ export function layoutProjectChatGraph(
   const byKey = new Map(graph.nodes.map((node) => [node.nodeKey, node]));
   const sessionById = new Map(graph.sessions.map((session) => [session.id, session]));
   const currentSessionId = graph.currentSessionId ?? null;
-  // 颜色只按 session 分：同一会话的所有分支（含被 tree 切走的旧分支）同色。
-  const colorBySession = new Map<string, number>();
-  for (const session of graph.sessions) {
-    if (!colorBySession.has(session.id)) colorBySession.set(session.id, colorBySession.size);
-  }
 
   const currentChain = new Set<string>();
   for (let id = currentSessionId; id !== null && !currentChain.has(id);) {
@@ -464,7 +510,9 @@ export function layoutProjectChatGraph(
   const turnOf = new Map<string, number>();
   const perSessionTurn = new Map<string, number>();
   for (const node of items) {
-    const turn = (perSessionTurn.get(node.sessionId) ?? 0) + 1;
+    // 轮次只看 User Input：AI Output 和它前面的用户消息共用一个 turn 编号。
+    const previous = perSessionTurn.get(node.sessionId) ?? 0;
+    const turn = node.kind === "user" ? previous + 1 : Math.max(1, previous);
     perSessionTurn.set(node.sessionId, turn);
     turnOf.set(node.nodeKey, turn);
   }
@@ -476,11 +524,15 @@ export function layoutProjectChatGraph(
       sessionId: node.sessionId,
       taskId: node.taskId,
       entryId: node.entryId,
+      kind: node.kind,
       timestamp: node.timestamp,
       turn: turnOf.get(node.nodeKey) ?? 0,
       turnIndex: 0,
       summary: sessionBranchSummary(node.text),
       text: node.text,
+      ...(node.fullText === undefined ? {} : { fullText: node.fullText }),
+      ...(node.firstEntryId === undefined ? {} : { firstEntryId: node.firstEntryId }),
+      ...(node.lastEntryId === undefined ? {} : { lastEntryId: node.lastEntryId }),
       label: node.label,
       status: node.lastTurn,
       current: node.current,
@@ -583,7 +635,11 @@ export function layoutProjectChatGraph(
     });
 
     const titleAbove = p0.y < p1.y;
-    const titleFull = projectGraphSessionTitle(sessionById.get(first.sessionId)?.title, first.sessionId.slice(0, 8));
+    // 旧主进程结果可能还没有标题；退到首条用户消息，也比露出 session id 的前 8 位哈希更像标题。
+    const titleFull = projectGraphSessionTitle(
+      sessionById.get(first.sessionId)?.title,
+      first.text.trim() || first.sessionId.slice(0, 8),
+    );
     // 标题从倒角切点（根曲线为左端点圆点）之后开始，最右不越过终点圆点。
     const titleStartX =
       geometry.tangentX +
@@ -595,7 +651,7 @@ export function layoutProjectChatGraph(
       id: startKey,
       sessionId: first.sessionId,
       lane: first.lane,
-      colorIndex: colorBySession.get(first.sessionId) ?? 0,
+      colorHue: projectGraphSessionHue(first.sessionId),
       active: nodeKeys.some((key) => activeNodes.has(key)),
       startNodeKey: startKey,
       nodeKeys,

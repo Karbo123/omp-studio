@@ -100,7 +100,7 @@ import { deriveComposerFacts, type ComposerFacts, type ModeOp } from "../../shar
 import { TspBtw } from "./tsp-btw.ts";
 import { TspDocScans } from "./tsp-doc-scans.ts";
 import { TspCommands, CONFIRM_TIMEOUT_MS, ESC_KEY } from "./tsp-commands.ts";
-import { TspSessionTree, type ForkPoint } from "./tsp-session-tree.ts";
+import { TspSessionTree, type EntryTarget, type ForkPoint } from "./tsp-session-tree.ts";
 import { TspComposerObserver } from "./tsp-composer-observer.ts";
 import { fillFileSlots } from "../../shared/composer-files.ts";
 import { resolveComposerFiles } from "../files/composer-files.ts";
@@ -1652,8 +1652,16 @@ export class TspRunner {
     return this.#tree.rewindTo(entryId, known, summarize);
   }
 
+  rewindAt(entryId: string, include: boolean, summarize = false): Promise<{ text: string; summarized: boolean }> {
+    return this.#tree.rewindAt(entryId, include, summarize);
+  }
+
   moveToAnswer(answer: AnswerTarget): Promise<void> {
     return this.#tree.moveToAnswer(answer);
+  }
+
+  moveToEntry(target: EntryTarget): Promise<void> {
+    return this.#tree.moveToEntry(target);
   }
 
   labelEntry(entryId: string, label: string | null): Promise<void> {

@@ -83,20 +83,6 @@ function hasAssistantReply(
   return false;
 }
 
-/** 最近的上一条用户消息（跳过压缩点、分支摘要，并防环）；找不到为 null。 */
-function userParent(node: SessionTreeNode, byId: ReadonlyMap<string, SessionTreeNode>): string | null {
-  const seen = new Set<string>();
-  let parent = node.parent;
-  while (parent !== null && !seen.has(parent)) {
-    seen.add(parent);
-    const ancestor = byId.get(parent);
-    if (ancestor === undefined) return null;
-    if (ancestor.kind === "user") return ancestor.entryId;
-    parent = ancestor.parent;
-  }
-  return null;
-}
-
 const nodeKey = (sessionId: string, entryId: string): string => `${sessionId}:${entryId}`;
 
 async function mapLimit<T, R>(items: readonly T[], limit: number, fn: (item: T) => Promise<R>): Promise<R[]> {
@@ -221,7 +207,8 @@ export async function buildProjectChatGraph(
     sessions.push({
       id: entry.session.id,
       taskId: entry.taskId,
-      title: entry.session.title,
+      // 标题槽可能为空（老会话 / 还没自动起标题）；侧栏这时用首条用户消息，图里也用同一口径，别露出 id 哈希。
+      title: entry.session.title ?? entry.session.firstPrompt,
       file: entry.session.file,
       cwd: entry.session.cwd,
       modifiedAt: entry.session.modifiedAt,
@@ -229,30 +216,46 @@ export async function buildProjectChatGraph(
       parentId: entry.parent?.session.id ?? null,
       lastTurn: entry.session.lastTurn,
     });
-    const byEntry = new Map(entry.tree.map((node) => [node.entryId, node]));
-    for (const user of entry.users) {
-      const parentEntryId = userParent(user, byEntry);
-      const key = nodeKey(entry.session.id, user.entryId);
+    const firstUser = entry.users[0];
+    const displayedById = new Map(
+      entry.tree
+        .filter((node) => node.kind === "user" || node.kind === "assistant")
+        .map((node) => [node.entryId, node] as const),
+    );
+    for (const message of entry.tree) {
+      if (message.kind !== "user" && message.kind !== "assistant") continue;
+      // 压缩点 / 摘要不是图节点；边接到最近的可画祖先，避免布局引用不存在的 nodeKey。
+      let parentEntryId = message.parent;
+      while (parentEntryId !== null) {
+        const parent = displayedById.get(parentEntryId);
+        if (parent !== undefined) break;
+        parentEntryId = entry.tree.find((node) => node.entryId === parentEntryId)?.parent ?? null;
+      }
+      const key = nodeKey(entry.session.id, message.entryId);
       if (parentEntryId !== null) addEdge(nodeKey(entry.session.id, parentEntryId), key, false);
       nodes.push({
         nodeKey: key,
         sessionId: entry.session.id,
         taskId: entry.taskId,
-        entryId: user.entryId,
-        timestamp: timestampOf(entry.rawById.get(user.entryId)),
-        text: user.text,
-        label: user.label ?? null,
+        entryId: message.entryId,
+        kind: message.kind,
+        timestamp: timestampOf(entry.rawById.get(message.entryId)),
+        text: message.text,
+        ...(message.fullText === undefined ? {} : { fullText: message.fullText }),
+        ...(message.firstEntryId === undefined ? {} : { firstEntryId: message.firstEntryId }),
+        ...(message.lastEntryId === undefined ? {} : { lastEntryId: message.lastEntryId }),
+        label: message.label ?? null,
         parentEntryId,
-        crossSessionFrom: crossFrom !== null && user === entry.users[0] ? crossFrom : null,
-        onCurrentBranch: user.onCurrentBranch,
-        current: user.current,
-        hasReply: hasAssistantReply(user.entryId, entry.childrenByParent, entry.rawById),
+        crossSessionFrom: crossFrom !== null && message.kind === "user" && message === firstUser ? crossFrom : null,
+        onCurrentBranch: message.onCurrentBranch,
+        current: message.current,
+        hasReply:
+          message.kind === "assistant" || hasAssistantReply(message.entryId, entry.childrenByParent, entry.rawById),
         lastTurn: entry.session.lastTurn,
       });
     }
-    const first = entry.users[0];
-    if (crossFrom !== null && entry.parent !== null && first !== undefined) {
-      addEdge(nodeKey(entry.parent.session.id, crossFrom), nodeKey(entry.session.id, first.entryId), true);
+    if (crossFrom !== null && entry.parent !== null && firstUser !== undefined) {
+      addEdge(nodeKey(entry.parent.session.id, crossFrom), nodeKey(entry.session.id, firstUser.entryId), true);
     }
   }
 

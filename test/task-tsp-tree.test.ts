@@ -176,7 +176,9 @@ describe("getSessionTree（TSP：只读会话文件）", () => {
     const { nodes } = await h.pool.getSessionTree(id);
     expect(nodes.map((node) => [node.entryId, node.indent, node.current])).toEqual([
       [ALPHA, 0, false],
-      [BETA, 0, true],
+      ["42095935", 0, false],
+      [BETA, 0, false],
+      ["b05cb500", 0, true],
     ]);
 
     // 没有会话文件的任务（omp 没报告文件）：空树，不报错。
@@ -199,10 +201,12 @@ describe("branchTask（TSP：驱动 omp 自己的 /tree）", () => {
     ]);
     // 回溯不新建会话文件，任务仍记原来的。
     expect(h.registry.findTask(id)?.sessionFile).toBe(h.sessionFile.current);
-    // 叶子在 BETA 的父条目（文件还没长新条目，靠 override）：BETA 不在当前分支，ALPHA 是当前。
+    // 叶子在 BETA 的父条目（ALPHA 的回答）：BETA 不在当前分支，ALPHA 的回答是当前。
     const { nodes } = await h.pool.getSessionTree(id);
-    expect(nodes.map((node) => [node.entryId, node.onCurrentBranch, node.current])).toEqual([
-      [ALPHA, true, true],
+    expect(
+      nodes.filter((node) => node.kind === "user").map((node) => [node.entryId, node.onCurrentBranch, node.current]),
+    ).toEqual([
+      [ALPHA, true, false],
       [BETA, false, false],
     ]);
   }, 60_000);
@@ -222,17 +226,16 @@ describe("branchTask（TSP：驱动 omp 自己的 /tree）", () => {
       { ev: "edit", sf: "s:1", id: "j.line/input", from: 0, to: 35, text: "", cursor: 0, len: 35 },
     ]);
     const { nodes } = await h.pool.getSessionTree(id);
-    expect(nodes.map((node) => [node.entryId, node.current])).toEqual([
-      [ALPHA, true],
+    expect(nodes.filter((node) => node.kind === "user").map((node) => [node.entryId, node.current])).toEqual([
+      [ALPHA, false],
       [BETA, false],
     ]);
   }, 60_000);
 
-  it("不是用户消息（或不在这个会话里）的条目被拒绝，不往 omp 发任何东西", async () => {
+  it("不在这个会话里的条目被拒绝，不往 omp 发任何东西", async () => {
     const h = await harness();
     const { id } = await taskWithSession(h);
-    await expect(h.pool.branchTask(id, "b05cb500")).rejects.toThrow(/not a user message/);
-    await expect(h.pool.branchTask(id, "nope")).rejects.toThrow(/not a user message/);
+    await expect(h.pool.branchTask(id, "nope")).rejects.toThrow(/not in this session/);
     expect(received(h.log)).toEqual([]);
   }, 60_000);
 });
@@ -265,10 +268,9 @@ describe("labelTreeEntry（TSP：驱动 omp /tree 的 Shift+L 打标签，omp 18
     expect((await h.pool.getSessionTree(id)).nodes[0]).toMatchObject({ entryId: LABELED, label: "my label" });
   }, 60_000);
 
-  it("不是用户消息 / 压缩点 / 摘要的条目（助手消息、不存在的 id）被拒绝，不往 omp 发任何东西", async () => {
+  it("不存在的条目被拒绝，不往 omp 发任何东西", async () => {
     const h = await harness();
     const { id } = await taskWithSession(h);
-    await expect(h.pool.labelTreeEntry(id, "b05cb500", "x")).rejects.toThrow(/cannot be labelled/);
     await expect(h.pool.labelTreeEntry(id, "nope", "x")).rejects.toThrow(/cannot be labelled/);
     expect(received(h.log)).toEqual([]);
   }, 60_000);
@@ -314,7 +316,11 @@ describe("回溯时的摘要提示、摘要、压缩过的会话（omp 18.12.5 �
     const h = await harness();
     h.fixture.current = "session-tree-compacted";
     const { id } = await taskWithSession(h, "compacted");
-    expect((await h.pool.getSessionTree(id)).nodes.map((node) => [node.entryId, node.kind, node.current])).toEqual([
+    expect(
+      (await h.pool.getSessionTree(id)).nodes
+        .filter((node) => node.kind !== "assistant")
+        .map((node) => [node.entryId, node.kind, node.current]),
+    ).toEqual([
       [SPROMPT_A, "user", false],
       [SPROMPT_B, "user", false],
       ["7e4ee1fd", "compaction", true],
@@ -402,10 +408,12 @@ describe("forkTask after-answer（回答上的“从这里分叉”：到这条�
       { ev: "send", sf: "s:1", id: "j.line/input", text: "/tree" },
       { ev: "activate", sf: "s:1", id: "s.^picker", item: ALPHA_ANSWER },
     ]);
-    // 新任务里叶子停在 ALPHA 的回答：ALPHA 是当前，BETA 在别的分支。
+    // 新任务里叶子停在 ALPHA 的回答：ALPHA 的回答是当前，BETA 在别的分支。
     const { nodes } = await h.pool.getSessionTree(result.task.id);
-    expect(nodes.map((node) => [node.entryId, node.onCurrentBranch, node.current])).toEqual([
-      [ALPHA, true, true],
+    expect(
+      nodes.filter((node) => node.kind === "user").map((node) => [node.entryId, node.onCurrentBranch, node.current]),
+    ).toEqual([
+      [ALPHA, true, false],
       [BETA, false, false],
     ]);
   }, 60_000);
@@ -458,7 +466,9 @@ describe("omp 19.2 的回溯换新会话文件", () => {
     await until(() => h.registry.findTask(id)?.sessionFile === rewound, "the task to follow the rewound file");
     expect(h.registry.findTask(id)?.leftSessionFiles).toEqual([file]);
     // 树读新文件：只剩 ALPHA。
-    expect((await h.pool.getSessionTree(id)).nodes.map((node) => node.entryId)).toEqual([ALPHA]);
+    expect(
+      (await h.pool.getSessionTree(id)).nodes.filter((node) => node.kind === "user").map((node) => node.entryId),
+    ).toEqual([ALPHA]);
     h.pool.sendTspEvent(id, { ev: "action", sf: "s:1", id: "main/5~1", act: "undo" });
     await until(() => h.registry.findTask(id)?.sessionFile === file, "the task to return to the original file");
     expect(h.registry.findTask(id)?.leftSessionFiles).toEqual([rewound]);
@@ -489,15 +499,23 @@ describe("omp 19.2 的回溯换新会话文件", () => {
     const { id, file } = await taskWithSession(h);
     await rewoundCopy(file, other);
     await h.pool.branchTask(id, BETA);
-    expect((await h.pool.getSessionTree(id)).nodes.map((node) => [node.entryId, node.current])).toEqual([
-      [ALPHA, true],
+    expect(
+      (await h.pool.getSessionTree(id)).nodes
+        .filter((node) => node.kind === "user")
+        .map((node) => [node.entryId, node.current]),
+    ).toEqual([
+      [ALPHA, false],
       [BETA, false],
     ]);
     await until(() => h.registry.findTask(id)?.sessionFile === other, "omp to switch files");
     // 新文件的叶子是它最后一个条目（BETA 那一轮），不是在原文件里回溯到的位置。
-    expect((await h.pool.getSessionTree(id)).nodes.map((node) => [node.entryId, node.current])).toEqual([
+    expect(
+      (await h.pool.getSessionTree(id)).nodes
+        .filter((node) => node.kind === "user")
+        .map((node) => [node.entryId, node.current]),
+    ).toEqual([
       [ALPHA, false],
-      [BETA, true],
+      [BETA, false],
     ]);
   }, 60_000);
 });

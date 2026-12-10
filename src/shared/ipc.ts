@@ -586,15 +586,21 @@ export interface RestoredQueue {
 }
 
 /**
- * 会话树里的一个节点：用户消息（分支点，文字是那条消息的第一行）和两种分隔 / 摘要节点——`compaction`（omp 压缩过上下文）和
- * `branch_summary`（回溯时给被放弃的分支写的摘要）。只有用户消息能回溯 / 分叉。
+ * 会话树里的一个节点：用户消息、AI 正常文本回复（合并后的 AI Output），以及两种分隔 / 摘要节点——`compaction`（omp 压缩过上下文）和
+ * `branch_summary`（回溯时给被放弃的分支写的摘要）。用户消息和 AI Output 都能回溯 / 分叉。
  */
 export interface SessionTreeNode {
-  /** omp 会话条目 id；branchTask 用它。 */
+  /** omp 会话条目 id；branchTask 用它。AI Output 用合并区间最后一条助手消息的 id。 */
   entryId: string;
-  /** `user`：用户消息；`compaction`：压缩点（`text` 为空，`tokensBefore` 是压缩前的 token 数）；`branch_summary`：被放弃分支的摘要（`text` 是摘要的第一行）。 */
+  /** `user`：用户消息；`assistant`：合并后的 AI Output；`compaction`：压缩点（`text` 为空，`tokensBefore` 是压缩前的 token 数）；`branch_summary`：被放弃分支的摘要（`text` 是摘要的第一行）。 */
   kind: SessionTreeNodeKind;
+  /** 预览文字（第一行、截断到 200 字）。复制和详情用 `fullText`。 */
   text: string;
+  /** 完整原文（用户消息保留全部换行；AI Output 是合并后的全文）。 */
+  fullText?: string;
+  /** AI Output 合并区间的第一条 / 最后一条助手消息条目 id；用户和分隔节点没有。 */
+  firstEntryId?: string;
+  lastEntryId?: string;
   /** 压缩点（`compaction`）压缩前的 token 数；omp 没写时没有这个字段。 */
   tokensBefore?: number;
   /** omp 的 `/tree` 里给这个条目打的标签（`label` 条目，最后一次生效；清空 = 没有这个字段）。 */
@@ -609,7 +615,7 @@ export interface SessionTreeNode {
   current: boolean;
 }
 
-export type SessionTreeNodeKind = "user" | "compaction" | "branch_summary";
+export type SessionTreeNodeKind = "user" | "assistant" | "compaction" | "branch_summary";
 
 /** getSessionTree 的结果：先序展开的用户消息节点；会话里还没有用户消息时 nodes 为空。 */
 export interface SessionTreeView {
@@ -618,9 +624,10 @@ export interface SessionTreeView {
 
 /**
  * forkTask 从哪里分：`before-user` = 回到那条用户消息之前（它的文字回到输入框让用户改后重发）；
- * `after-answer` = 保留到那条用户消息的回答为止（含回答），新任务的输入框是空的。
+ * `after-answer` = 保留到那条用户消息的回答为止（含回答），新任务的输入框是空的；
+ * `before-entry` / `at-entry` = 从任意树节点（AI Output）之前 / 包含该节点本身分叉，输入框为空。
  */
-export type ForkMode = "before-user" | "after-answer";
+export type ForkMode = "before-user" | "after-answer" | "before-entry" | "at-entry";
 
 /** forkTask / branchTask 的结果：`text` 是被分叉的那条用户消息的文字，放进输入框让用户改后重发；`after-answer` 分叉为空串。 */
 export interface ForkResult {
@@ -656,17 +663,24 @@ export interface ProjectChatGraphSession {
   lastTurn: "completed" | "error" | "aborted" | "interrupted" | "pending" | null;
 }
 
-/** 一条用户消息 = 图上的一轮（包含它后面全部工具调用和 AI 回答，直到下一条用户消息之前）。 */
+/** 图上的一条消息轮次：User Input 或合并后的 AI Output。 */
 export interface ProjectChatGraphNode {
   /** `${sessionId}:${entryId}`；同一份会话被复制出的分叉里条目 id 相同，靠会话 id 区分。 */
   nodeKey: string;
   sessionId: string;
   taskId: TaskId | null;
   entryId: string;
-  /** 这条用户消息在会话文件里的时间戳（毫秒）；没有为 null。 */
+  /** `user`：用户消息；`assistant`：合并后的 AI Output。 */
+  kind: "user" | "assistant";
+  /** 这条消息在会话文件里的时间戳（毫秒）；没有为 null。 */
   timestamp: number | null;
-  /** 用户消息第一行（最多 200 字符），做摘要和悬停提示。 */
+  /** 预览文字（第一行、最多 200 字符），做摘要和悬停提示。 */
   text: string;
+  /** 完整原文（复制、卡片详情用）。 */
+  fullText?: string;
+  /** AI Output 合并区间的第一条 / 最后一条助手消息条目 id。 */
+  firstEntryId?: string;
+  lastEntryId?: string;
   label: string | null;
   /** 同会话里最近的上一条用户消息；会话第一条为 null。 */
   parentEntryId: string | null;
@@ -1541,7 +1555,8 @@ export interface StudioInvokeApi {
   /**
    * 从一条用户消息分叉出新任务，同项目、同工作目录（worktree 任务的分叉共用同一个 worktree）。
    * `entryId` 是会话条目 id（会话树面板的节点 `SessionTreeNode.entryId`），null 表示当前分支最后一条用户消息。
-   * `mode`：`before-user` = 新任务的会话是这条消息之前的历史；`after-answer` = 到这条消息在当前分支上的回答为止（含回答）。
+   * `mode`：`before-user` = 新任务的会话是这条消息之前的历史；`after-answer` = 到这条消息在当前分支上的回答为止（含回答）；
+   * `at-entry` / `before-entry` = 包含 / 不包含目标 AI Output 或用户节点。
    * 新任务用 `omp --fork=<原会话文件>` 起（omp 自己复制会话文件），需要时在新进程里用 `/tree` 移到分叉点；原任务不动。
    */
   forkTask(taskId: TaskId, entryId: string | null, mode: ForkMode): Promise<ForkResult>;
@@ -1556,10 +1571,12 @@ export interface StudioInvokeApi {
    */
   forkSession(sessionId: string, entryId: string | null, mode: ForkMode): Promise<ForkResult>;
   /**
-   * 就地回到树里的一个用户消息节点：驱动 omp 自己的 `/tree`（同一个会话文件里移动叶子，不新建文件，原来的分支留在文件里），节点树由 omp 自己重画；
-   * 返回那条消息的文字。只在任务空闲时可用。`summarize` 为真时让 omp 给被放弃的分支写摘要（调一次模型，写进会话文件一个 branch_summary 条目）。
+   * 就地回到树里的一个用户消息或 AI Output 节点：驱动 omp 自己的 `/tree`（同一个会话文件里移动叶子，不新建文件，原来的分支留在文件里），
+   * 节点树由 omp 自己重画；`include` = 历史包含这个节点本身（默认 false，保持旧行为）。
+   * 返回被回溯的用户消息文字（AI Output / 包含节点时为空串）。只在任务空闲时可用。
+   * `summarize` 为真时让 omp 给被放弃的分支写摘要（调一次模型，写进会话文件一个 branch_summary 条目）。
    */
-  branchTask(taskId: TaskId, entryId: string, summarize?: boolean): Promise<BranchTaskResult>;
+  branchTask(taskId: TaskId, entryId: string, summarize?: boolean, include?: boolean): Promise<BranchTaskResult>;
 
   // 子代理面板（S1，spec §4.28）：omp 只在 Agent Hub 里提供插话 / 结束 / 恢复，主进程在后台驱动它再恢复（tasks/tsp-hub-driver.ts）。
   /** 子代理的记录（会话文件）和最终输出（`.md`），只读 omp 存档；读不到时 `unavailable` + 原因，不抛错。 */

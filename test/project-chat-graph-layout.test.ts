@@ -6,6 +6,7 @@ import type { ProjectChatGraphView, TaskId } from "../src/shared/ipc.ts";
 import type { IndexedSession } from "../src/main/history/session-index.ts";
 import {
   buildProjectGraphCurveGeometry,
+  filterProjectGraphComponent,
   layoutProjectChatGraph,
   projectGraphCurveLead,
   projectGraphCurvePath,
@@ -14,6 +15,7 @@ import {
   projectGraphLaneHeight,
   projectGraphMinCurveLength,
   projectGraphPad,
+  projectGraphSessionHue,
   projectGraphTickEnvelope,
 } from "../src/shared/project-chat-graph-layout.ts";
 import { buildProjectChatGraph, type ProjectChatGraphDeps } from "../src/main/history/project-chat-graph.ts";
@@ -48,6 +50,7 @@ const compaction = (id: string, parentId: string, timestamp: string) =>
 
 const s1File = fileOf("2026-01-01T00-00-00-000Z_s1");
 const s2File = fileOf("2026-01-02T00-00-00-000Z_s2");
+const s3File = fileOf("2026-01-03T00-00-00-000Z_s3");
 
 const s1Text = [
   header("s1"),
@@ -68,6 +71,12 @@ const s2Text = [
   assistant("a2", "u2", "2026-01-01T00:11:00.000Z"),
   user("u5", "a2", "2026-01-02T00:01:00.000Z", "After the fork"),
   assistant("a5", "u5", "2026-01-02T00:02:00.000Z"),
+].join("\n");
+
+const s3Text = [
+  header("s3"),
+  user("u1", null, "2026-01-03T00:00:00.000Z", "Unrelated root"),
+  assistant("a1", "u1", "2026-01-03T00:01:00.000Z"),
 ].join("\n");
 
 const indexed = (id: string, file: string, parent: string | null, modifiedAt: number): IndexedSession => ({
@@ -103,17 +112,91 @@ async function graph(): Promise<ProjectChatGraphView> {
   return buildProjectChatGraph(projectCwd, deps());
 }
 
+/** 旧布局断言只看 User Input：去掉 AI Output，并把父指针收回到最近的 User 祖先。 */
+async function userGraph(): Promise<ProjectChatGraphView> {
+  const view = await graph();
+  const byKey = new Map(view.nodes.map((node) => [node.nodeKey, node] as const));
+  const users = view.nodes.filter((node) => node.kind === "user");
+  const userKeys = new Set(users.map((node) => node.nodeKey));
+  const nodes = users.map((node) => {
+    let parentEntryId = node.parentEntryId;
+    while (parentEntryId !== null && !userKeys.has(`${node.sessionId}:${parentEntryId}`)) {
+      parentEntryId = byKey.get(`${node.sessionId}:${parentEntryId}`)?.parentEntryId ?? null;
+    }
+    return { ...node, parentEntryId };
+  });
+  const nodeKeys = new Set(nodes.map((node) => node.nodeKey));
+  return {
+    ...view,
+    nodes,
+    edges: view.edges.filter((edge) => nodeKeys.has(edge.source) && nodeKeys.has(edge.target)),
+  };
+}
+
 describe("buildProjectChatGraph", () => {
   it("跨会话分叉：parentSession 是父会话文件路径时接到两份文件共有的最后一条用户消息", async () => {
     const view = await graph();
     expect(view.sessions.map((session) => session.id)).toEqual(["s1", "s2"]);
     expect(view.sessions[1]?.parentId).toBe("s1");
-    expect(view.nodes.map((node) => node.nodeKey)).toEqual(["s1:u1", "s1:u2", "s1:u3", "s2:u1", "s2:u2", "s2:u5"]);
-    // 压缩点不单独成节点，u2 仍接在最近的上一条用户消息 u1 上。
-    expect(view.nodes.find((node) => node.nodeKey === "s1:u2")?.parentEntryId).toBe("u1");
+    expect(view.nodes.map((node) => node.nodeKey)).toEqual([
+      "s1:u1",
+      "s1:a1",
+      "s1:u2",
+      "s1:a2",
+      "s1:u3",
+      "s1:a3",
+      "s2:u1",
+      "s2:a1",
+      "s2:u2",
+      "s2:a2",
+      "s2:u5",
+      "s2:a5",
+    ]);
+    // 压缩点不单独成节点，u2 接在本轮 AI Output 上。
+    expect(view.nodes.find((node) => node.nodeKey === "s1:u2")?.parentEntryId).toBe("a1");
     expect(view.nodes.find((node) => node.nodeKey === "s2:u1")?.crossSessionFrom).toBe("u2");
     expect(view.edges).toContainEqual({ source: "s1:u2", target: "s2:u1", crossSession: true });
     expect(view.edges.filter((edge) => edge.crossSession)).toHaveLength(1);
+  });
+
+  it("只保留和焦点会话连通的那张图，孤立根会话被过滤", async () => {
+    const view = await buildProjectChatGraph(
+      projectCwd,
+      deps({
+        sessions: [...sessions, indexed("s3", s3File, null, 30)],
+        readEntries: async (file) => {
+          const text = file === s3File ? s3Text : texts.get(file);
+          if (text === undefined) throw new Error(`no session fixture for ${file}`);
+          return parseSessionEntries(text);
+        },
+      }),
+    );
+    const relevant = filterProjectGraphComponent(view, "s2");
+    expect(relevant.sessions.map((session) => session.id)).toEqual(["s1", "s2"]);
+    expect(relevant.nodes.every((node) => node.sessionId !== "s3")).toBe(true);
+    const relevantKeys = new Set(relevant.nodes.map((node) => node.nodeKey));
+    expect(relevant.edges.every((edge) => relevantKeys.has(edge.source) && relevantKeys.has(edge.target))).toBe(true);
+
+    const isolated = filterProjectGraphComponent(view, "s3");
+    expect(isolated.sessions.map((session) => session.id)).toEqual(["s3"]);
+    expect(isolated.nodes.map((node) => node.nodeKey)).toEqual(["s3:u1", "s3:a1"]);
+    expect(filterProjectGraphComponent(view, "missing")).toBe(view);
+    // 色相只由 session id 决定：同一会话永远同色。
+    expect(projectGraphSessionHue("s1")).toBe(projectGraphSessionHue("s1"));
+    expect(projectGraphSessionHue("s1")).toBeGreaterThanOrEqual(0);
+    expect(projectGraphSessionHue("s1")).toBeLessThan(360);
+  });
+
+  it("标题槽为空时用首条用户消息兜底，不把会话 id 哈希当标题", async () => {
+    const view = await buildProjectChatGraph(
+      projectCwd,
+      deps({
+        sessions: sessions.map((session) =>
+          session.id === "s1" ? { ...session, title: null, firstPrompt: "首条用户消息" } : session,
+        ),
+      }),
+    );
+    expect(view.sessions.find((session) => session.id === "s1")?.title).toBe("首条用户消息");
   });
 
   it("坏会话文件跳过并计数，其余会话照常返回", async () => {
@@ -163,17 +246,18 @@ describe("buildProjectChatGraph", () => {
       links: [],
       readEntries: async () => parseSessionEntries(text),
     });
-    expect(view.nodes.map((node) => [node.entryId, node.hasReply])).toEqual([
-      ["u1", false],
-      ["u2", true],
-      ["u3", false],
+    expect(view.nodes.map((node) => [node.entryId, node.kind, node.hasReply])).toEqual([
+      ["u1", "user", false],
+      ["u2", "user", true],
+      ["a2", "assistant", true],
+      ["u3", "user", false],
     ]);
   });
 });
 
 describe("layoutProjectChatGraph", () => {
   it("每条连续分支一条曲线：根曲线、跨会话子曲线、lane 和精确分叉锚点", async () => {
-    const view = await graph();
+    const view = await userGraph();
     const layout = layoutProjectChatGraph({ ...view, currentSessionId: "s1" });
     expect(layout.nodes.map((node) => node.nodeKey)).toEqual(["s1:u1", "s1:u2", "s1:u3", "s2:u1", "s2:u2", "s2:u5"]);
     expect(layout.nodes.map((node) => node.lane)).toEqual([0, 0, 0, 1, 1, 1]);
@@ -215,7 +299,7 @@ describe("layoutProjectChatGraph", () => {
     expect(child.active).toBe(true);
     expect(root.segments.every((segment) => segment.active)).toBe(true);
     expect(child.segments.every((segment) => segment.active)).toBe(true);
-    expect(root.colorIndex).not.toBe(child.colorIndex);
+    expect(root.colorHue).not.toBe(child.colorHue);
     // 节点坐标就是曲线上的刻度中心。
     for (const node of layout.nodes) {
       const tick = layout.curves
@@ -230,8 +314,36 @@ describe("layoutProjectChatGraph", () => {
     expect(layout.total).toBe(6);
   });
 
-  it("同会话分叉另起一条子曲线，父曲线沿当前分支继续；兄弟曲线不会挤在同一 lane", async () => {
+  it("User Input 与 AI Output 一起排布：AI 节点共用当前轮，曲线刻度不重叠", async () => {
     const view = await graph();
+    const layout = layoutProjectChatGraph({ ...view, currentSessionId: "s1" });
+    expect(layout.nodes.map((node) => [node.nodeKey, node.kind, node.turn])).toEqual([
+      ["s1:u1", "user", 1],
+      ["s1:a1", "assistant", 1],
+      ["s1:u2", "user", 2],
+      ["s1:a2", "assistant", 2],
+      ["s1:u3", "user", 3],
+      ["s1:a3", "assistant", 3],
+      ["s2:u1", "user", 1],
+      ["s2:a1", "assistant", 1],
+      ["s2:u2", "user", 2],
+      ["s2:a2", "assistant", 2],
+      ["s2:u5", "user", 3],
+      ["s2:a5", "assistant", 3],
+    ]);
+    expect(layout.curves.find((curve) => curve.id === "s1:u1")?.nodeKeys).toEqual([
+      "s1:u1",
+      "s1:a1",
+      "s1:u2",
+      "s1:a2",
+      "s1:u3",
+      "s1:a3",
+    ]);
+    expect(layout.total).toBe(12);
+  });
+
+  it("同会话分叉另起一条子曲线，父曲线沿当前分支继续；兄弟曲线不会挤在同一 lane", async () => {
+    const view = await userGraph();
     const branch = { ...view.nodes[2]!, nodeKey: "s1:u4", entryId: "u4", parentEntryId: "u2", current: false };
     view.nodes.splice(3, 0, branch);
     view.edges.push({ source: "s1:u2", target: "s1:u4", crossSession: false });
@@ -247,7 +359,7 @@ describe("layoutProjectChatGraph", () => {
   });
 
   it("同会话 tree 回溯：旧分支是未激活虚线，和当前分支共用 session 颜色", async () => {
-    const view = await graph();
+    const view = await userGraph();
     const oldBranch = {
       ...view.nodes[2]!,
       nodeKey: "s1:u4",
@@ -265,11 +377,11 @@ describe("layoutProjectChatGraph", () => {
     expect(inactive.active).toBe(false);
     expect(current.segments.every((segment) => segment.active)).toBe(true);
     expect(inactive.segments.every((segment) => !segment.active)).toBe(true);
-    expect(inactive.colorIndex).toBe(current.colorIndex);
+    expect(inactive.colorHue).toBe(current.colorHue);
   });
 
   it("活跃前缀 + 死胡同后缀按轮次拆段：实线前缀不能因为后继未激活而变成虚线", async () => {
-    const view = await graph();
+    const view = await userGraph();
     const mixed = view.nodes.map((node) =>
       node.nodeKey === "s1:u3" ? { ...node, onCurrentBranch: false, current: false } : node,
     );
@@ -288,7 +400,7 @@ describe("layoutProjectChatGraph", () => {
   });
 
   it("跨会话 fork 的共享前缀也按活跃并集保持实线", async () => {
-    const view = await graph();
+    const view = await userGraph();
     // 父会话当前只回到 u2，子会话（fork）继续到自己的活跃叶子：u1 → u2 是共享前缀。
     const parentBehind = view.nodes.map((node) =>
       node.sessionId === "s1" && (node.nodeKey === "s1:u2" || node.nodeKey === "s1:u3")
@@ -303,7 +415,7 @@ describe("layoutProjectChatGraph", () => {
   });
 
   it("收起分叉点：子曲线一起隐藏，父曲线收在锚点；节点记 +N", async () => {
-    const view = await graph();
+    const view = await userGraph();
     const layout = layoutProjectChatGraph({ ...view, currentSessionId: "s1" }, new Set(["s1:u2"]));
     expect(layout.nodes.map((node) => node.nodeKey)).toEqual(["s1:u1", "s1:u2"]);
     expect(layout.nodes[1]?.collapsed).toBe(true);
@@ -318,13 +430,13 @@ describe("layoutProjectChatGraph", () => {
   });
 
   it("只有一条子分支的节点收起无效", async () => {
-    const layout = layoutProjectChatGraph(await graph(), new Set(["s1:u1"]));
+    const layout = layoutProjectChatGraph(await userGraph(), new Set(["s1:u1"]));
     expect(layout.visible).toBe(6);
     expect(layout.nodes[0]?.collapsed).toBe(false);
   });
 
   it("拖拽只改视图长度：最小跨度生效，父曲线变化后子曲线锚点实时跟随", async () => {
-    const view = await graph();
+    const view = await userGraph();
     const base = layoutProjectChatGraph({ ...view, currentSessionId: "s1" });
     const before = base.curves[0]!;
     const childBefore = base.curves[1]!;
@@ -343,7 +455,7 @@ describe("layoutProjectChatGraph", () => {
   });
 
   it("摘要中文 5 字、英文 10 字符截断", async () => {
-    const layout = layoutProjectChatGraph(await graph());
+    const layout = layoutProjectChatGraph(await userGraph());
     expect(layout.nodes.find((node) => node.nodeKey === "s1:u1")?.summary).toBe("这是一个很…");
     expect(layout.nodes.find((node) => node.nodeKey === "s1:u2")?.summary).toBe("Fix the bu…");
   });
@@ -376,7 +488,7 @@ describe("project graph curve geometry", () => {
   });
 
   it("标题去掉无字形的私有区/格式前缀，避免首字符 tofu", async () => {
-    const view = await graph();
+    const view = await userGraph();
     const layout = layoutProjectChatGraph({
       ...view,
       sessions: view.sessions.map((session) =>

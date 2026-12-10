@@ -17,9 +17,9 @@ export function discardedTurns(nodes: readonly SessionTreeNode[], entryId: strin
   return nodes.filter((node) => node.kind === "user" && node.onCurrentBranch && !kept.has(node.entryId)).length;
 }
 
-/** 节点能搜的文字：消息文字、标签；压缩点没有文字，只靠标签搜。 */
+/** 节点能搜的文字：完整消息文字、标签；压缩点没有文字，只靠标签搜。 */
 function searchable(node: SessionTreeNode): string {
-  return `${node.text}\n${node.label ?? ""}`.toLowerCase();
+  return `${node.fullText ?? node.text}\n${node.label ?? ""}`.toLowerCase();
 }
 
 /**

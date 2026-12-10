@@ -35,8 +35,50 @@ describe("buildSessionTree", () => {
       reply("a2", "u2"),
     );
     expect(buildSessionTree([tree], "a2")).toEqual([
-      { entryId: "u1", kind: "user", text: "第一问", parent: null, indent: 0, onCurrentBranch: true, current: false },
-      { entryId: "u2", kind: "user", text: "第二问", parent: "u1", indent: 0, onCurrentBranch: true, current: true },
+      {
+        entryId: "u1",
+        kind: "user",
+        text: "第一问",
+        fullText: "第一问",
+        parent: null,
+        indent: 0,
+        onCurrentBranch: true,
+        current: false,
+      },
+      {
+        entryId: "a1",
+        kind: "assistant",
+        text: "ok",
+        fullText: "ok",
+        firstEntryId: "a1",
+        lastEntryId: "a1",
+        parent: "u1",
+        indent: 0,
+        onCurrentBranch: true,
+        current: false,
+      },
+      {
+        entryId: "u2",
+        kind: "user",
+        text: "第二问",
+        fullText: "第二问",
+        parent: "a1",
+        indent: 0,
+        onCurrentBranch: true,
+        current: false,
+      },
+      {
+        entryId: "a2",
+        kind: "assistant",
+        text: "ok",
+        fullText: "ok",
+        firstEntryId: "a2",
+        lastEntryId: "a2",
+        parent: "u2",
+        indent: 0,
+        onCurrentBranch: true,
+        current: true,
+      },
     ]);
   });
 
@@ -59,21 +101,27 @@ describe("buildSessionTree", () => {
 
     expect(nodes.map((n) => [n.entryId, n.indent, n.onCurrentBranch, n.current])).toEqual([
       ["u1", 0, true, false],
+      ["a1", 0, true, false],
       ["u2", 1, false, false],
-      ["u3", 1, true, true],
+      ["a2", 1, false, false],
+      ["u3", 1, true, false],
+      ["a3", 1, true, true],
       ["u4", 1, false, false],
     ]);
   });
 
   it("叶子在用户消息自己上（branch 之前的状态）时那条消息是当前节点", () => {
     const tree = chain(user("u1", null, "问"), reply("a1", "u1"), user("u2", "a1", "又问"));
-    expect(buildSessionTree([tree], "u2").map((n) => n.current)).toEqual([false, true]);
+    expect(buildSessionTree([tree], "u2").map((n) => n.current)).toEqual([false, false, true]);
   });
 
   it("叶子为 null 或不在树里：没有当前分支，不抛错", () => {
     const tree = chain(user("u1", null, "问"), reply("a1", "u1"));
-    expect(buildSessionTree([tree], null).map((n) => [n.onCurrentBranch, n.current])).toEqual([[false, false]]);
-    expect(buildSessionTree([tree], "missing").map((n) => n.onCurrentBranch)).toEqual([false]);
+    expect(buildSessionTree([tree], null).map((n) => [n.onCurrentBranch, n.current])).toEqual([
+      [false, false],
+      [false, false],
+    ]);
+    expect(buildSessionTree([tree], "missing").map((n) => n.onCurrentBranch)).toEqual([false, false]);
   });
 
   it("没有用户消息、或树为空：空列表", () => {
@@ -85,8 +133,29 @@ describe("buildSessionTree", () => {
     const nodes: RawNode[] = [];
     for (let i = 0; i < 20_000; i++) nodes.push(i % 2 === 0 ? user(`n${i}`, null, `问${i}`) : reply(`n${i}`, "x"));
     const result = buildSessionTree([chain(...nodes)], "n19999");
-    expect(result).toHaveLength(10_000);
-    expect(result.at(-1)).toMatchObject({ entryId: "n19998", indent: 0 });
+    expect(result).toHaveLength(20_000);
+    expect(result.at(-1)).toMatchObject({ entryId: "n19999", indent: 0 });
+  });
+
+  it("AI Output：过滤 toolCall/thinking，合并相邻用户消息之间的正常文本", () => {
+    const tool = message("d", "c", "assistant", [{ type: "toolCall", id: "t1", name: "read", arguments: {} }]);
+    const thinking = message("e", "d", "assistant", [
+      { type: "thinking", thinking: "hidden" },
+      { type: "text", text: "F" },
+    ]);
+    const tree = chain(
+      user("u1", null, "问"),
+      message("c", "u1", "assistant", [{ type: "text", text: "C" }]),
+      tool,
+      thinking,
+      user("u2", "e", "又问"),
+    );
+    const nodes = buildSessionTree([tree], "u2");
+    expect(nodes.map((node) => [node.entryId, node.kind, node.text, node.fullText])).toEqual([
+      ["u1", "user", "问", "问"],
+      ["e", "assistant", "C", "C\n\nF"],
+      ["u2", "user", "又问", "又问"],
+    ]);
   });
 
   it("畸形节点（缺 entry / children、没有 id）跳过，不抛错", () => {
@@ -113,18 +182,48 @@ describe("buildSessionTree", () => {
         user("u3", "b1", "第三问"),
       );
       expect(buildSessionTree([tree], "u3")).toEqual([
-        { entryId: "u1", kind: "user", text: "问", parent: null, indent: 0, onCurrentBranch: true, current: false },
         {
-          entryId: "c1",
-          kind: "compaction",
-          text: "",
-          tokensBefore: 8934,
+          entryId: "u1",
+          kind: "user",
+          text: "问",
+          fullText: "问",
+          parent: null,
+          indent: 0,
+          onCurrentBranch: true,
+          current: false,
+        },
+        {
+          entryId: "a1",
+          kind: "assistant",
+          text: "ok",
+          fullText: "ok",
+          firstEntryId: "a1",
+          lastEntryId: "a1",
           parent: "u1",
           indent: 0,
           onCurrentBranch: true,
           current: false,
         },
-        { entryId: "u2", kind: "user", text: "又问", parent: "c1", indent: 0, onCurrentBranch: true, current: false },
+        {
+          entryId: "c1",
+          kind: "compaction",
+          text: "",
+          tokensBefore: 8934,
+          parent: "a1",
+          indent: 0,
+          onCurrentBranch: true,
+          current: false,
+        },
+        {
+          entryId: "u2",
+          kind: "user",
+          text: "又问",
+          fullText: "又问",
+          parent: "c1",
+          indent: 0,
+          onCurrentBranch: true,
+          current: false,
+        },
         {
           entryId: "b1",
           kind: "branch_summary",
@@ -134,7 +233,16 @@ describe("buildSessionTree", () => {
           onCurrentBranch: true,
           current: false,
         },
-        { entryId: "u3", kind: "user", text: "第三问", parent: "b1", indent: 0, onCurrentBranch: true, current: true },
+        {
+          entryId: "u3",
+          kind: "user",
+          text: "第三问",
+          fullText: "第三问",
+          parent: "b1",
+          indent: 0,
+          onCurrentBranch: true,
+          current: true,
+        },
       ]);
     });
 
@@ -176,9 +284,10 @@ describe("buildSessionTree", () => {
       const nodes = buildSessionTree([u1], "l5");
       expect(nodes.map((node) => [node.entryId, node.label])).toEqual([
         ["u1", "新标签"],
+        ["a1", "助手上的"],
         ["u2", undefined],
       ]);
-      expect(nodes[1]).not.toHaveProperty("label");
+      expect(nodes[2]).not.toHaveProperty("label");
     });
 
     it("标签的先后看 timestamp，不看树里的遍历顺序（分支里晚打的标签赢）", () => {

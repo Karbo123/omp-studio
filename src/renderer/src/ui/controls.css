@@ -1735,3 +1735,25 @@
   flex: none;
   display: block;
 }
+
+/* ───────── Split action（主按钮 + 下三角菜单；会话树 / Chat Graph 共用） ───────── */
+.ui-split-action {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  gap: 2px;
+}
+.ui-split-action > .ui-btn {
+  border-top-right-radius: 0;
+  border-bottom-right-radius: 0;
+}
+.ui-split-action > .ui-icon-btn {
+  width: 20px;
+  min-width: 20px;
+  padding: 0;
+  border-top-left-radius: 0;
+  border-bottom-left-radius: 0;
+}
+.ui-split-action[data-disabled] {
+  opacity: 0.55;
+}

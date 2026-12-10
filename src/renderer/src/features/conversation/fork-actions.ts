@@ -65,8 +65,26 @@ export async function forkAfterAnswer(taskId: TaskId, sf: string, usageNodeId: s
   await selectTask(task.id);
 }
 
-/** 就地回到树里的一个节点：对话流由主进程重推，这里只把那条消息的文字放回输入框。 */
-export async function branchToNode(taskId: TaskId, entryId: string, summarize = false): Promise<void> {
-  const { text } = await window.studio.branchTask(taskId, entryId, summarize);
-  appendToDraft(taskId, [{ text }]);
+/** 会话树 / Chat Graph 的 AI Output 或 User Input：包含 / 不包含当前节点的分叉。 */
+export async function forkFromNode(
+  taskId: TaskId,
+  entryId: string,
+  kind: "user" | "assistant",
+  include: boolean,
+): Promise<void> {
+  const mode = kind === "user" ? (include ? "at-entry" : "before-user") : include ? "at-entry" : "before-entry";
+  const { task, text } = await window.studio.forkTask(taskId, entryId, mode);
+  if (text !== "") appendToDraft(task.id, [{ text }]);
+  await selectTask(task.id);
+}
+
+/** 会话树 / Chat Graph 回溯：include = 历史包含当前节点本身。 */
+export async function branchToNodeAt(
+  taskId: TaskId,
+  entryId: string,
+  include: boolean,
+  summarize = false,
+): Promise<void> {
+  const { text } = await window.studio.branchTask(taskId, entryId, summarize, include);
+  if (text !== "") appendToDraft(taskId, [{ text }]);
 }

@@ -68,7 +68,20 @@ describe("buildTreeFromSessionText", () => {
         entryId: ALPHA,
         kind: "user",
         text: "Reply with exactly: ALPHA. No tools.",
+        fullText: "Reply with exactly: ALPHA. No tools.",
         parent: null,
+        indent: 0,
+        onCurrentBranch: true,
+        current: false,
+      },
+      {
+        entryId: "42095935",
+        kind: "assistant",
+        text: "ALPHA",
+        fullText: "ALPHA",
+        firstEntryId: "42095935",
+        lastEntryId: "42095935",
+        parent: ALPHA,
         indent: 0,
         onCurrentBranch: true,
         current: false,
@@ -77,7 +90,20 @@ describe("buildTreeFromSessionText", () => {
         entryId: BETA,
         kind: "user",
         text: "Reply with exactly: BETA. No tools.",
-        parent: ALPHA,
+        fullText: "Reply with exactly: BETA. No tools.",
+        parent: "42095935",
+        indent: 0,
+        onCurrentBranch: true,
+        current: false,
+      },
+      {
+        entryId: "b05cb500",
+        kind: "assistant",
+        text: "BETA",
+        fullText: "BETA",
+        firstEntryId: "b05cb500",
+        lastEntryId: "b05cb500",
+        parent: BETA,
         indent: 0,
         onCurrentBranch: true,
         current: true,
@@ -91,7 +117,20 @@ describe("buildTreeFromSessionText", () => {
         entryId: ALPHA,
         kind: "user",
         text: "Reply with exactly: ALPHA. No tools.",
+        fullText: "Reply with exactly: ALPHA. No tools.",
         parent: null,
+        indent: 0,
+        onCurrentBranch: true,
+        current: false,
+      },
+      {
+        entryId: "42095935",
+        kind: "assistant",
+        text: "ALPHA",
+        fullText: "ALPHA",
+        firstEntryId: "42095935",
+        lastEntryId: "42095935",
+        parent: ALPHA,
         indent: 0,
         onCurrentBranch: true,
         current: false,
@@ -100,7 +139,20 @@ describe("buildTreeFromSessionText", () => {
         entryId: BETA,
         kind: "user",
         text: "Reply with exactly: BETA. No tools.",
-        parent: ALPHA,
+        fullText: "Reply with exactly: BETA. No tools.",
+        parent: "42095935",
+        indent: 1,
+        onCurrentBranch: false,
+        current: false,
+      },
+      {
+        entryId: "b05cb500",
+        kind: "assistant",
+        text: "BETA",
+        fullText: "BETA",
+        firstEntryId: "b05cb500",
+        lastEntryId: "b05cb500",
+        parent: BETA,
         indent: 1,
         onCurrentBranch: false,
         current: false,
@@ -109,7 +161,20 @@ describe("buildTreeFromSessionText", () => {
         entryId: GAMMA,
         kind: "user",
         text: "Reply with exactly: GAMMA. No tools.",
-        parent: ALPHA,
+        fullText: "Reply with exactly: GAMMA. No tools.",
+        parent: "42095935",
+        indent: 1,
+        onCurrentBranch: true,
+        current: false,
+      },
+      {
+        entryId: "a395f03a",
+        kind: "assistant",
+        text: "GAMMA",
+        fullText: "GAMMA",
+        firstEntryId: "a395f03a",
+        lastEntryId: "a395f03a",
+        parent: GAMMA,
         indent: 1,
         onCurrentBranch: true,
         current: true,
@@ -128,11 +193,13 @@ describe("buildTreeFromSessionText", () => {
     expect(
       buildTreeFromSessionText(linear, override).map((node) => [node.entryId, node.onCurrentBranch, node.current]),
     ).toEqual([
-      [ALPHA, true, true],
+      [ALPHA, true, false],
+      ["42095935", true, true],
       [BETA, false, false],
+      ["b05cb500", false, false],
     ]);
     // 文件最后一个条目不是 override 记的那个了（发了新消息）：按文件。
-    expect(buildTreeFromSessionText(branched, override).find((node) => node.current)?.entryId).toBe(GAMMA);
+    expect(buildTreeFromSessionText(branched, override).find((node) => node.current)?.entryId).toBe("a395f03a");
   });
 
   it("omp 自己注入的用户消息（attribution=agent）不进树", () => {
@@ -142,7 +209,12 @@ describe("buildTreeFromSessionText", () => {
       parentId: "d28e91a6",
       message: { role: "user", content: [{ type: "text", text: "injected" }], attribution: "agent" },
     })}\n`;
-    expect(buildTreeFromSessionText(injected).map((node) => node.entryId)).toEqual([ALPHA, BETA]);
+    expect(buildTreeFromSessionText(injected).map((node) => node.entryId)).toEqual([
+      ALPHA,
+      "42095935",
+      BETA,
+      "b05cb500",
+    ]);
   });
 });
 
@@ -312,7 +384,7 @@ describe("打标签（omp 18.12.6 实测，fixtures/tsp/session-tree-label.jsonl
       .filter((row) => !row.includes('"type":"label"'))
       .join("\n");
     const [node] = buildTreeFromSessionText(labeled);
-    expect(node).toMatchObject({ entryId: LABELED, kind: "user", label: "my label", current: true });
+    expect(node).toMatchObject({ entryId: LABELED, kind: "user", label: "my label", current: false });
     expect(buildTreeFromSessionText(withoutLabel)[0]).not.toHaveProperty("label");
     const doc = createDocument();
     for (const { message } of tspDocMessages(fixture)) {
@@ -333,7 +405,7 @@ describe("focusIndexFromEnd", () => {
   it("当前分支上倒数第 N 条用户消息在节点列表里的下标（不在分支上的分叉不数）", () => {
     const nodes = buildTreeFromSessionText(branched);
     // 节点顺序 ALPHA、BETA（另一条分支）、GAMMA；当前分支 = ALPHA、GAMMA。
-    expect(focusIndexFromEnd(nodes, 0)).toBe(2);
+    expect(focusIndexFromEnd(nodes, 0)).toBe(4);
     expect(focusIndexFromEnd(nodes, 1)).toBe(0);
     expect(focusIndexFromEnd(nodes, 2)).toBeNull();
   });
@@ -346,10 +418,12 @@ describe("branch_summary 条目和压缩条目", () => {
     const nodes = buildTreeFromSessionText(read("summarized"));
     expect(nodes.map((node) => [node.entryId, node.kind, node.onCurrentBranch, node.current])).toEqual([
       ["5bc4a7a2", "user", true, false],
+      ["1afe6781", "assistant", true, false],
       ["6f8bf37c", "user", false, false],
+      ["60097944", "assistant", false, false],
       ["a3351bfc", "branch_summary", true, true],
     ]);
-    expect(nodes[2]?.text).toBe('The user requested a single, exact response: "BETA".');
+    expect(nodes[4]?.text).toBe('The user requested a single, exact response: "BETA".');
     expect(fileLeafId(parseSessionEntries(read("summarized")))).toBe("a3351bfc");
   });
 
@@ -357,10 +431,12 @@ describe("branch_summary 条目和压缩条目", () => {
     const nodes = buildTreeFromSessionText(read("compacted"));
     expect(nodes.map((node) => [node.entryId, node.kind, node.current])).toEqual([
       ["5bc4a7a2", "user", false],
+      ["1afe6781", "assistant", false],
       ["6f8bf37c", "user", false],
+      ["60097944", "assistant", false],
       ["7e4ee1fd", "compaction", true],
     ]);
-    expect(nodes[2]).toMatchObject({ tokensBefore: 8934, text: "" });
+    expect(nodes[4]).toMatchObject({ tokensBefore: 8934, text: "" });
   });
 
   it("摘要提示录制：Summarize branch? 的 picker 在选了用户消息之后出现，答 0（No summary）后消失；树选择器带 summarize 动作", () => {

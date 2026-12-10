@@ -35,9 +35,39 @@ const SUMMARY_TIMEOUT_MS = 120_000;
 /** 切 /tree 过滤标签后等选择器重画的上限；本地重画，不需要等模型。 */
 const TREE_FILTER_TIMEOUT_MS = 2_000;
 
-/** prepareFork 的分叉点：回到用户消息之前（它的文字回输入框），或停在它的回答上（输入框空着）。 */
+/** 任意树节点（AI Output / 用户消息）的分叉点：停在 entryId 本身。 */
+export interface EntryTarget {
+  entryId: string;
+  atFileLeaf: boolean;
+  lastEntryId: string | null;
+}
+
+/** prepareFork 的分叉点：回到用户消息之前（文字回输入框）、停在回答上，或停在任意节点本身。 */
 export type ForkPoint =
-  { mode: "before-user"; entryId: string; target: RewindTarget } | { mode: "after-answer"; answer: AnswerTarget };
+  | { mode: "before-user"; entryId: string; target: RewindTarget }
+  | { mode: "after-answer"; answer: AnswerTarget }
+  | { mode: "before-entry" | "at-entry"; target: EntryTarget };
+
+/** 任意可回溯 / 分叉节点的落点。用户消息“包含”没有原生 leaf=user 入口，落到它的第一条消息子条目。 */
+function entryTarget(entries: readonly SessionEntry[], entryId: string, include: boolean): EntryTarget {
+  const entry = entries.find((candidate) => candidate.id === entryId);
+  if (entry === undefined) throw new Error("that entry is not in this session");
+  const user = findUserEntry(entries, entryId) !== null;
+  let leafId: string | null;
+  if (user) {
+    if (!include) leafId = entry.parentId;
+    else {
+      const child = entries.find((candidate) => candidate.parentId === entryId && candidate.raw["type"] === "message");
+      if (child === undefined) throw new Error("that user message has no following entry to include");
+      leafId = child.id;
+    }
+  } else {
+    leafId = include ? entry.id : entry.parentId;
+  }
+  if (leafId === null) throw new Error("that point is before the first session entry");
+  const lastEntryId = entries.at(-1)?.id ?? null;
+  return { entryId: leafId, atFileLeaf: leafId === lastEntryId, lastEntryId };
+}
 
 export interface TspSessionTreeHost {
   /** 当前会话文件；还没有为 null。 */
@@ -141,6 +171,9 @@ export class TspSessionTree {
         (node) => node.kind === "user" && node.onCurrentBranch,
       )?.entryId;
     if (id === undefined) throw new Error("the session has no user message to fork from");
+    if (mode === "before-entry" || mode === "at-entry") {
+      return { sourceFile: file, point: { mode, target: entryTarget(entries, id, mode === "at-entry") } };
+    }
     const target = findUserEntry(entries, id);
     if (target === null) throw new Error("that is not a user message of this session");
     if (mode === "before-user") return { sourceFile: file, point: { mode, entryId: id, target } };
@@ -170,15 +203,48 @@ export class TspSessionTree {
   }
 
   /**
+   * 回到任意树节点：`include` 为真时历史包含该节点本身，否则停在它之前。
+   * 用户消息的“包含”在 omp /tree 里没有原生 leaf=user 的入口，因此用它的第一条后续条目（通常是助手回答）作为落点；
+   * AI Output 则直接 activate 合并区间最后一条助手文本。返回需要放回输入框的用户文字（AI / 包含模式为空串）。
+   */
+  rewindAt(entryId: string, include: boolean, summarize = false): Promise<{ text: string; summarized: boolean }> {
+    return this.#host.exclusive(async () => {
+      const entries = await this.#readTreeEntries();
+      const user = findUserEntry(entries, entryId);
+      // 用户消息的“不包含”沿用 omp /tree 的 activate 用户消息：叶子移到父条目，文字回输入框。
+      if (user !== null && !include) {
+        await this.#moveLeaf(entryId, summarize);
+        this.#setLeafOverride(
+          user.lastEntryId === null ? null : { afterEntryId: user.lastEntryId, leafId: user.parentId },
+        );
+        return { text: user.text, summarized: summarize };
+      }
+      const target = entryTarget(entries, entryId, include);
+      if (!target.atFileLeaf) {
+        await this.#moveLeaf(target.entryId, summarize);
+        this.#setLeafOverride(
+          target.lastEntryId === null ? null : { afterEntryId: target.lastEntryId, leafId: target.entryId },
+        );
+      }
+      return { text: "", summarized: summarize };
+    });
+  }
+
+  /**
    * 把叶子移到一条回答上（分叉出的新任务，`after-answer`）：omp 的 `/tree` 里 activate 助手消息，叶子移到它本身、输入框不预填
    * （实测 omp 18.18.2，见 session-tree.md）。`--fork` 后叶子已经停在这条回答（`atFileLeaf`）时什么都不发。
    */
   moveToAnswer(answer: AnswerTarget): Promise<void> {
-    if (answer.atFileLeaf) return Promise.resolve();
+    return this.moveToEntry(answer);
+  }
+
+  /** 把叶子移到任意条目（AI Output 分叉 / 用户“包含”落到第一条后续条目）；已经在文件叶子上时什么都不发。 */
+  moveToEntry(target: EntryTarget): Promise<void> {
+    if (target.atFileLeaf) return Promise.resolve();
     return this.#host.exclusive(async () => {
-      await this.#moveLeaf(answer.entryId, false);
+      await this.#moveLeaf(target.entryId, false);
       this.#setLeafOverride(
-        answer.lastEntryId === null ? null : { afterEntryId: answer.lastEntryId, leafId: answer.entryId },
+        target.lastEntryId === null ? null : { afterEntryId: target.lastEntryId, leafId: target.entryId },
       );
     });
   }

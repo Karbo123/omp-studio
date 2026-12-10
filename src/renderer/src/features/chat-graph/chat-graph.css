@@ -39,8 +39,10 @@
   min-width: 0;
   max-width: 420px;
 }
-.chat-graph-toolbar .ui-btn {
+.chat-graph-toolbar .ui-btn,
+.chat-graph-toolbar .ui-choice {
   flex: none;
+  white-space: nowrap;
 }
 
 /* ── 画布 ── */

@@ -49,26 +49,40 @@ describe("filterTreeNodes", () => {
     expect(filterTreeNodes(nodes, "")).not.toBe(nodes);
   });
 
-  it("按消息文字过滤，不分大小写，多个词都要出现", () => {
-    expect(filterTreeNodes(nodes, "gamma").map((node) => node.entryId)).toEqual([GAMMA]);
-    expect(filterTreeNodes(nodes, "REPLY exactly").map((node) => node.entryId)).toEqual([ALPHA, BETA, GAMMA]);
+  it("按消息文字过滤，不分大小写，多个词都要出现；AI Output 也能被搜到", () => {
+    expect(
+      filterTreeNodes(nodes, "gamma")
+        .filter((node) => node.kind === "user")
+        .map((node) => node.entryId),
+    ).toEqual([GAMMA]);
+    expect(filterTreeNodes(nodes, "gamma").some((node) => node.kind === "assistant")).toBe(true);
+    expect(
+      filterTreeNodes(nodes, "REPLY exactly")
+        .filter((node) => node.kind === "user")
+        .map((node) => node.entryId),
+    ).toEqual([ALPHA, BETA, GAMMA]);
     expect(filterTreeNodes(nodes, "gamma alpha")).toEqual([]);
   });
 
   it("也搜标签", () => {
-    expect(filterTreeNodes(nodes, "keep this").map((node) => node.entryId)).toEqual([BETA]);
+    expect(
+      filterTreeNodes(nodes, "keep this")
+        .filter((node) => node.kind === "user")
+        .map((node) => node.entryId),
+    ).toEqual([BETA]);
   });
 
   it("过滤不改节点本身（缩进、当前标记照旧）", () => {
-    expect(filterTreeNodes(nodes, "gamma")[0]).toBe(nodes[2]);
+    expect(filterTreeNodes(nodes, "gamma")[0]).toBe(nodes.find((node) => node.entryId === GAMMA));
   });
 });
 
 describe("focusIndexFromEnd 只数用户消息", () => {
-  it("压缩点在当前分支上也不占一个名额", () => {
+  it("压缩点、AI Output 在当前分支上也不占一个名额", () => {
     const nodes = buildTreeFromSessionText(read("compacted"));
-    expect(focusIndexFromEnd(nodes, 0)).toBe(1);
-    expect(focusIndexFromEnd(nodes, 1)).toBe(0);
+    const users = nodes.map((node, index) => ({ node, index })).filter(({ node }) => node.kind === "user");
+    expect(focusIndexFromEnd(nodes, 0)).toBe(users.at(-1)?.index);
+    expect(focusIndexFromEnd(nodes, 1)).toBe(users.at(-2)?.index);
     expect(focusIndexFromEnd(nodes, 2)).toBeNull();
   });
 });

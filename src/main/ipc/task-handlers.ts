@@ -116,13 +116,14 @@ export const taskHandlers: HandlerGroup<
     (await getTaskPool()).forkTask(
       parseTaskId(taskId),
       entryId === null ? null : parseString(entryId, "entryId", 200),
-      parseOneOf(mode, "mode", ["before-user", "after-answer"]),
+      parseOneOf(mode, "mode", ["before-user", "after-answer", "before-entry", "at-entry"]),
     ),
-  branchTask: async (taskId, entryId, summarize) =>
+  branchTask: async (taskId, entryId, summarize, include) =>
     (await getTaskPool()).branchTask(
       parseTaskId(taskId),
       parseString(entryId, "entryId", 200),
       summarize === undefined ? false : parseBoolean(summarize, "summarize"),
+      include === undefined ? false : parseBoolean(include, "include"),
     ),
   labelTreeEntry: async (taskId, entryId, label) =>
     (await getTaskPool()).labelTreeEntry(

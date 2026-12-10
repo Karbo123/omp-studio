@@ -1,13 +1,14 @@
 // Chat Graph 的轮次卡片：头部元信息、用户消息正文、分叉 / 回溯 / 标签 / 复制操作。
 // 卡片只在曲线被选中且鼠标靠近刻度、或刻度被点击锁定时出现；锁定后鼠标可以自由移进卡片操作。
 import { useRef, useState } from "react";
-import type { ForkMode, TaskId } from "../../../../shared/ipc.ts";
+import type { TaskId } from "../../../../shared/ipc.ts";
 import type { ProjectChatGraphLayoutNode } from "../../../../shared/project-chat-graph-layout.ts";
 import { useTaskIdle, useTaskRunning } from "../../store/tasks-store.ts";
 import { Branch, Close, CopyIcon, Dots, Tag } from "../../icons.tsx";
 import { useT } from "../../i18n/use-t.ts";
 import { Badge, Button, IconButton, TextField } from "../../ui/controls.tsx";
 import { Menu, type MenuAnchor, type MenuEntry } from "../../ui/Menu.tsx";
+import { SplitAction } from "../../ui/SplitAction.tsx";
 import { copyText } from "../session-info/session-info-actions.ts";
 
 function stamp(value: number | null): string {
@@ -37,9 +38,9 @@ export function ChatGraphCard({
   collapsed: boolean;
   onClose(): void;
   onHover(hovered: boolean): void;
-  onFork(node: ProjectChatGraphLayoutNode, mode: ForkMode): void;
+  onFork(node: ProjectChatGraphLayoutNode, include: boolean): void;
   onOpen(node: ProjectChatGraphLayoutNode): void;
-  onBranch(node: ProjectChatGraphLayoutNode, summarize: boolean): void;
+  onBranch(node: ProjectChatGraphLayoutNode, include: boolean, summarize: boolean): void;
   onLabel(node: ProjectChatGraphLayoutNode, label: string | null): Promise<void>;
   onToggleCollapse(nodeKey: string): void;
 }) {
@@ -53,11 +54,9 @@ export function ChatGraphCard({
   const [saving, setSaving] = useState(false);
   const moreRef = useRef<HTMLButtonElement>(null);
   const labelBusy = node.taskId === null || !idle || busy || saving;
-  const forkAfterBusy = busy || running || !node.hasReply;
-  const forkBeforeBusy = busy || running;
+  const forkBusy = busy || running;
+  const rewindBusy = busy;
   const openBusy = busy;
-  const disabledReason = (reason: string | undefined): string | undefined =>
-    reason === undefined ? undefined : reason;
 
   const startLabel = () => {
     if (labelBusy) return;
@@ -79,35 +78,35 @@ export function ChatGraphCard({
     if (rect === undefined) return;
     setMenu({ x: rect.right, y: rect.bottom, returnFocus: moreRef.current });
   };
+  const branchDisabled =
+    node.taskId === null
+      ? t("tree.chatGraphHistoryOnly")
+      : !idle
+        ? t("tree.chatGraphBusy")
+        : busy
+          ? t("tree.chatGraphBusy")
+          : undefined;
   const menuItems: MenuEntry[] = [
     {
       id: "branch",
-      label: t("tree.chatGraphBranch"),
+      label: t("tree.rewindInclude"),
+      note: t("tree.rewindIncludeTip"),
       icon: <Branch size={14} />,
-      disabledReason: disabledReason(
-        node.taskId === null
-          ? t("tree.chatGraphHistoryOnly")
-          : !idle
-            ? t("tree.chatGraphBusy")
-            : busy
-              ? t("tree.chatGraphBusy")
-              : undefined,
-      ),
-      onSelect: () => onBranch(node, false),
+      disabledReason: branchDisabled,
+      onSelect: () => onBranch(node, true, false),
+    },
+    {
+      id: "branch-exclude",
+      label: t("tree.rewindExclude"),
+      note: t("tree.rewindExcludeTip"),
+      disabledReason: branchDisabled,
+      onSelect: () => onBranch(node, false, false),
     },
     {
       id: "branch-summary",
       label: t("tree.chatGraphBranchSummary"),
-      disabledReason: disabledReason(
-        node.taskId === null
-          ? t("tree.chatGraphHistoryOnly")
-          : !idle
-            ? t("tree.chatGraphBusy")
-            : busy
-              ? t("tree.chatGraphBusy")
-              : undefined,
-      ),
-      onSelect: () => onBranch(node, true),
+      disabledReason: branchDisabled,
+      onSelect: () => onBranch(node, true, true),
     },
     ...(node.branches > 1
       ? [
@@ -121,9 +120,9 @@ export function ChatGraphCard({
     { kind: "separator" as const, id: "sep" },
     {
       id: "copy-text",
-      label: t("tree.chatGraphCopyPrompt"),
+      label: t("tree.chatGraphCopyText"),
       icon: <CopyIcon size={14} />,
-      onSelect: () => copyText(t, node.text),
+      onSelect: () => copyText(t, node.fullText ?? node.text),
     },
     {
       id: "copy-id",
@@ -138,6 +137,7 @@ export function ChatGraphCard({
       className="chat-graph-card"
       data-testid="chat-graph-card"
       data-node-key={node.nodeKey}
+      data-node-kind={node.kind}
       onPointerDown={(event) => event.stopPropagation()}
       onPointerEnter={() => onHover(true)}
       onPointerLeave={() => onHover(false)}
@@ -145,7 +145,9 @@ export function ChatGraphCard({
       <div className="chat-graph-card-head">
         <div className="chat-graph-card-title">
           <span className="chat-graph-card-session">{sessionTitle}</span>
-          <span className="chat-graph-card-turn">#{node.turn}</span>
+          <span className="chat-graph-card-turn">
+            #{node.turn} · {node.kind === "assistant" ? t("tree.assistantOutput") : t("tree.userInput")}
+          </span>
           {node.timestamp !== null && <span className="chat-graph-card-time">{stamp(node.timestamp)}</span>}
         </div>
         <div className="chat-graph-card-meta">
@@ -190,29 +192,31 @@ export function ChatGraphCard({
         </div>
       ) : (
         <div className="chat-graph-card-body" data-testid="chat-graph-card-text">
-          {node.text.trim() === "" ? t("tree.imageOnly") : node.text}
+          {(node.fullText ?? node.text).trim() === "" ? t("tree.imageOnly") : (node.fullText ?? node.text)}
         </div>
       )}
       <div className="chat-graph-card-actions">
-        <Button
-          size="sm"
+        <SplitAction
+          label={t("tree.rewindInclude")}
+          tip={t("tree.rewindIncludeTip")}
+          excludeLabel={t("tree.rewindExclude")}
+          excludeTip={t("tree.rewindExcludeTip")}
+          menuLabel={t("tree.rewindMenuLabel")}
+          testId="chat-graph-rewind"
+          disabled={rewindBusy || node.taskId === null}
+          onSelect={(include) => onBranch(node, include, false)}
+        />
+        <SplitAction
           variant="primary"
+          label={t("tree.forkInclude")}
+          tip={t("tree.forkIncludeTip")}
+          excludeLabel={t("tree.forkExclude")}
+          excludeTip={t("tree.forkExcludeTip")}
+          menuLabel={t("tree.forkMenuLabel")}
           testId="chat-graph-fork-after"
-          disabled={forkAfterBusy}
-          title={forkAfterBusy ? t("tree.chatGraphForkBusy") : t("tree.chatGraphForkAfterHint")}
-          onClick={() => onFork(node, "after-answer")}
-        >
-          {t("tree.chatGraphForkAfter")}
-        </Button>
-        <Button
-          size="sm"
-          testId="chat-graph-fork-before"
-          disabled={forkBeforeBusy}
-          title={forkBeforeBusy ? t("tree.chatGraphBusy") : t("tree.chatGraphForkBeforeHint")}
-          onClick={() => onFork(node, "before-user")}
-        >
-          {t("tree.chatGraphForkBefore")}
-        </Button>
+          disabled={forkBusy || (node.kind === "user" && !node.hasReply)}
+          onSelect={(include) => onFork(node, include)}
+        />
         <Button size="sm" variant="quiet" testId="chat-graph-open" disabled={openBusy} onClick={() => onOpen(node)}>
           {t("tree.chatGraphOpen")}
         </Button>

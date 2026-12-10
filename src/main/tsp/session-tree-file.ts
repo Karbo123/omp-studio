@@ -48,7 +48,14 @@ class SessionEntriesAccumulator implements SessionEntryConsumer {
       type === "compaction" || type === "branch_summary" || type === "label" || userEntryText(raw) !== null
         ? raw
         : isAssistantMessage(raw)
-          ? { type, id, parentId, message: { role: "assistant" } }
+          ? {
+              type,
+              id,
+              parentId,
+              ...(typeof raw["timestamp"] === "string" ? { timestamp: raw["timestamp"] } : {}),
+              // 只留正常文本块：toolCall / toolResult / thinking 不进 AI Output 节点，也不占大块内存。
+              message: { role: "assistant", content: assistantTextBlocks(raw) },
+            }
           : { type, id, parentId };
     this.#entries.push({ id, parentId, raw: kept });
   }
@@ -158,6 +165,20 @@ function isAssistantMessage(raw: Record<string, unknown>): boolean {
   return raw["type"] === "message" && isRecord(raw["message"]) && raw["message"]["role"] === "assistant";
 }
 
+/** 助手消息里的正常文本块（去掉 thinking / toolCall 等）；没有文本时为空数组。 */
+function assistantTextBlocks(raw: Record<string, unknown>): { type: "text"; text: string }[] {
+  const message = raw["message"];
+  if (!isRecord(message)) return [];
+  const content = message["content"];
+  if (typeof content === "string") return content === "" ? [] : [{ type: "text", text: content }];
+  if (!Array.isArray(content)) return [];
+  return content.flatMap((block: unknown) =>
+    isRecord(block) && block["type"] === "text" && typeof block["text"] === "string"
+      ? [{ type: "text" as const, text: block["text"] }]
+      : [],
+  );
+}
+
 /** 从 `leafId` 沿 parentId 走到根的条目（叶子在前）；`leafId` 为 null 或不在文件里时为空。 */
 function branchFrom(byId: ReadonlyMap<string, SessionEntry>, leafId: string | null): SessionEntry[] {
   const branch: SessionEntry[] = [];
@@ -207,7 +228,12 @@ export function isLabellableEntry(entries: readonly SessionEntry[], entryId: str
   const entry = entries.find((candidate) => candidate.id === entryId);
   if (entry === undefined) return false;
   const type = entry.raw["type"];
-  return type === "compaction" || type === "branch_summary" || userEntryText(entry.raw) !== null;
+  return (
+    type === "compaction" ||
+    type === "branch_summary" ||
+    userEntryText(entry.raw) !== null ||
+    isAssistantMessage(entry.raw)
+  );
 }
 
 /** 用户消息的完整文字（文本块用换行连起来）；回溯后放进 studio 输入框的就是它。 */

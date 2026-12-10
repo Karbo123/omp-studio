@@ -7,16 +7,20 @@ import type {
   ProjectChatGraphLayout,
   ProjectChatGraphLayoutNode,
 } from "../../../../shared/project-chat-graph-layout.ts";
-import { layoutProjectChatGraph, projectGraphSessionTitle } from "../../../../shared/project-chat-graph-layout.ts";
+import {
+  filterProjectGraphComponent,
+  layoutProjectChatGraph,
+  projectGraphSessionTitle,
+} from "../../../../shared/project-chat-graph-layout.ts";
 import { selectTask, useSelectedTaskId, useTasks } from "../../store/index.ts";
 import { Search } from "../../icons.tsx";
 import { useT } from "../../i18n/use-t.ts";
-import { Button, TextField } from "../../ui/controls.tsx";
+import { Button, Checkbox, TextField } from "../../ui/controls.tsx";
 import { Dialog } from "../../ui/Dialog.tsx";
 import { reportError } from "../../ui/errors.ts";
 import { appendToDraft } from "../composer/draft-store.ts";
 import { requestMessageFocus } from "../conversation/focus-message.ts";
-import { branchToNode } from "../conversation/fork-actions.ts";
+import { branchToNodeAt } from "../conversation/fork-actions.ts";
 import { refreshHistorySessions } from "../sidebar/use-history-sessions.ts";
 import { loadCurveAdjustments, saveCurveAdjustments } from "./chat-graph-adjustments.ts";
 import { closeChatGraph, useChatGraph, type ChatGraphTarget } from "./chat-graph-store.ts";
@@ -49,6 +53,7 @@ function ChatGraphDialog({ target, open, onExited }: { target: ChatGraphTarget; 
     return changed ? { ...view, sessions } : view;
   }, [view, tasks]);
   const [error, setError] = useState<unknown>(null);
+  const [showAll, setShowAll] = useState(false);
   const [query, setQuery] = useState("");
   const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(new Set());
   const [busy, setBusy] = useState(false);
@@ -97,31 +102,46 @@ function ChatGraphDialog({ target, open, onExited }: { target: ChatGraphTarget; 
     if (open) void load();
   }, [open, load]);
 
+  useEffect(() => {
+    if (open) setShowAll(false);
+  }, [open, target.cwd, target.sessionId, target.taskId]);
+
   const focusedTaskId = target.taskId ?? selectedTaskId;
-  const currentSessionId =
+  const focusSessionId =
     target.sessionId != null && displayView?.sessions.some((session) => session.id === target.sessionId)
       ? target.sessionId
       : focusedTaskId === null
         ? null
         : (displayView?.sessions.find((session) => session.taskId === focusedTaskId)?.id ?? null);
-
-  const layout = useMemo<ProjectChatGraphLayout | null>(
+  const currentSessionId = focusSessionId;
+  // 默认只看当前会话所在的连通图；勾选“显示全部”才把同一文件夹里其他孤立图也画出来。
+  const filteredView = useMemo(
     () =>
       displayView === null
         ? null
-        : layoutProjectChatGraph({ ...displayView, currentSessionId }, collapsed, adjustments),
-    [displayView, currentSessionId, collapsed, adjustments],
+        : showAll || focusSessionId === null
+          ? displayView
+          : filterProjectGraphComponent(displayView, focusSessionId),
+    [displayView, focusSessionId, showAll],
+  );
+
+  const layout = useMemo<ProjectChatGraphLayout | null>(
+    () =>
+      filteredView === null
+        ? null
+        : layoutProjectChatGraph({ ...filteredView, currentSessionId }, collapsed, adjustments),
+    [filteredView, currentSessionId, collapsed, adjustments],
   );
 
   const titles = useMemo(
     () =>
       new Map(
-        (displayView?.sessions ?? []).map((session) => [
+        (filteredView?.sessions ?? []).map((session) => [
           session.id,
           projectGraphSessionTitle(session.title, session.id.slice(0, 8)).toLocaleLowerCase(),
         ]),
       ),
-    [displayView],
+    [filteredView],
   );
   const matched = useMemo(() => {
     if (layout === null) return null;
@@ -131,7 +151,7 @@ function ChatGraphDialog({ target, open, onExited }: { target: ChatGraphTarget; 
       layout.nodes
         .filter(
           (node) =>
-            node.text.toLocaleLowerCase().includes(needle) ||
+            (node.fullText ?? node.text).toLocaleLowerCase().includes(needle) ||
             (node.label ?? "").toLocaleLowerCase().includes(needle) ||
             (titles.get(node.sessionId) ?? "").includes(needle),
         )
@@ -150,13 +170,15 @@ function ChatGraphDialog({ target, open, onExited }: { target: ChatGraphTarget; 
       .finally(() => setBusy(false));
   };
 
-  const fork = (node: ProjectChatGraphLayoutNode, mode: ForkMode) => {
+  const fork = (node: ProjectChatGraphLayoutNode, include: boolean) => {
+    const mode: ForkMode =
+      node.kind === "user" ? (include ? "at-entry" : "before-user") : include ? "at-entry" : "before-entry";
     run(async () => {
       const result =
         node.taskId !== null
           ? await window.studio.forkTask(node.taskId, node.entryId, mode)
           : await window.studio.forkSession(node.sessionId, node.entryId, mode);
-      if (mode === "before-user") appendToDraft(result.task.id, [{ text: node.text }]);
+      if (result.text !== "") appendToDraft(result.task.id, [{ text: result.text }]);
       refreshHistorySessions();
       await selectTask(result.task.id);
       closeChatGraph();
@@ -174,16 +196,16 @@ function ChatGraphDialog({ target, open, onExited }: { target: ChatGraphTarget; 
         taskId = task.id;
         await selectTask(taskId);
       }
-      requestMessageFocus(taskId, node.text);
+      requestMessageFocus(taskId, node.fullText ?? node.text);
       closeChatGraph();
     }, "tree.chatGraphOpenFailed");
   };
 
-  const branch = (node: ProjectChatGraphLayoutNode, summarize: boolean) => {
+  const branch = (node: ProjectChatGraphLayoutNode, include: boolean, summarize: boolean) => {
     const taskId = node.taskId;
     if (taskId === null) return;
     run(async () => {
-      await branchToNode(taskId, node.entryId, summarize);
+      await branchToNodeAt(taskId, node.entryId, include, summarize);
       await selectTask(taskId);
       closeChatGraph();
     }, "tree.branchFailed");
@@ -222,7 +244,12 @@ function ChatGraphDialog({ target, open, onExited }: { target: ChatGraphTarget; 
   };
 
   const count =
-    layout === null ? null : t("tree.chatGraphCount", { sessions: view?.sessions.length ?? 0, turns: layout.total });
+    layout === null
+      ? null
+      : t("tree.chatGraphCount", {
+          sessions: filteredView?.sessions.length ?? 0,
+          turns: layout.nodes.filter((node) => node.kind === "user").length,
+        });
 
   return (
     <Dialog
@@ -255,6 +282,18 @@ function ChatGraphDialog({ target, open, onExited }: { target: ChatGraphTarget; 
             leading={<Search size={14} />}
             onChange={setQuery}
           />
+          <Checkbox
+            checked={focusSessionId === null ? true : showAll}
+            disabled={focusSessionId === null}
+            testId="chat-graph-show-all"
+            onChange={(next) => {
+              setShowAll(next);
+              setHovered(null);
+              setFitToken((token) => token + 1);
+            }}
+          >
+            {t("tree.chatGraphShowAll")}
+          </Checkbox>
           <Button
             variant="quiet"
             size="sm"
@@ -293,7 +332,7 @@ function ChatGraphDialog({ target, open, onExited }: { target: ChatGraphTarget; 
               {t("common.retry")}
             </Button>
           </div>
-        ) : view === null ? (
+        ) : filteredView === null ? (
           <p className="chat-graph-note">{t("tree.chatGraphLoading")}</p>
         ) : layout === null || layout.curves.length === 0 ? (
           <p className="chat-graph-note" data-testid="chat-graph-empty">
@@ -307,7 +346,7 @@ function ChatGraphDialog({ target, open, onExited }: { target: ChatGraphTarget; 
             busy={busy}
             fitToken={fitToken}
             adjustments={adjustments}
-            sessionTitleOf={(sessionId) => sessionTitleOf(displayView, sessionId)}
+            sessionTitleOf={(sessionId) => sessionTitleOf(filteredView, sessionId)}
             onAdjust={adjust}
             onFork={fork}
             onOpen={openNode}
@@ -324,7 +363,7 @@ function ChatGraphDialog({ target, open, onExited }: { target: ChatGraphTarget; 
           <span className="chat-graph-hint-text">
             {hovered === null
               ? t("tree.chatGraphHint")
-              : `${sessionTitleOf(displayView, hovered.sessionId)} · #${hovered.turn} ${hovered.text}`}
+              : `${sessionTitleOf(filteredView, hovered.sessionId)} · #${hovered.turn} ${hovered.text}`}
           </span>
         </p>
       </div>

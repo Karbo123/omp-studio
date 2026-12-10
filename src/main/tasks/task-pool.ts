@@ -713,12 +713,19 @@ export class TaskPool {
       await forked.moveToAnswer(point.answer);
       return { task: forked.state, text: "" };
     }
-    const { text } = await forked.rewindTo(point.entryId, point.target);
-    return { task: forked.state, text };
+    if (point.mode === "at-entry" || point.mode === "before-entry") {
+      await forked.moveToEntry(point.target);
+      return { task: forked.state, text: "" };
+    }
+    if (point.mode === "before-user") {
+      const { text } = await forked.rewindTo(point.entryId, point.target);
+      return { task: forked.state, text };
+    }
+    throw new Error("unsupported fork point");
   }
 
-  async branchTask(id: TaskId, entryId: string, summarize = false): Promise<BranchTaskResult> {
-    return this.#runner(id).rewindTo(entryId, undefined, summarize);
+  async branchTask(id: TaskId, entryId: string, summarize = false, include = false): Promise<BranchTaskResult> {
+    return this.#runner(id).rewindAt(entryId, include, summarize);
   }
 
   /** 给会话树里的条目打标签（`label` 为 null / 空 = 清除），由 omp 的 `/tree` 选择器完成。 */

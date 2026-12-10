@@ -109,6 +109,7 @@ const graphNode = (
   sessionId,
   taskId: sessionId === "s1" ? "t1" : null,
   entryId,
+  kind: "user",
   timestamp: now - 5 * minute,
   text,
   label: null,
@@ -126,12 +127,14 @@ const initialGraph = {
   sessions: [graphS1],
   nodes: [
     graphNode("s1", "u1", "Plan the chat graph", null),
-    graphNode("s1", "u2", "Add the sidebar entry", "u1"),
+    graphNode("s1", "a1", "AI reply", "u1", { kind: "assistant", hasReply: true }),
+    graphNode("s1", "u2", "Add the sidebar entry", "a1", { label: "milestone" }),
     graphNode("s1", "u3", "Polish the layout", "u2", { current: true }),
     graphNode("s1", "u4", "Keep this branch", "u2", { onCurrentBranch: false }),
   ],
   edges: [
-    { source: "s1:u1", target: "s1:u2", crossSession: false },
+    { source: "s1:u1", target: "s1:a1", crossSession: false },
+    { source: "s1:a1", target: "s1:u2", crossSession: false },
     { source: "s1:u2", target: "s1:u3", crossSession: false },
     { source: "s1:u2", target: "s1:u4", crossSession: false },
   ],
@@ -179,12 +182,12 @@ async function stubMain(app: LaunchedApp["app"]): Promise<void> {
         return { task: data.task, text: "" };
       };
       stub("forkSession", (sessionId, entryId, mode) => {
-        if (sessionId !== "s1" || entryId !== "u2" || mode !== "after-answer")
+        if (sessionId !== "s1" || entryId !== "u2" || mode !== "at-entry")
           throw new Error(`unexpected session fork: ${String(sessionId)} ${String(entryId)} ${String(mode)}`);
         return doFork();
       });
       stub("forkTask", (taskId, entryId, mode) => {
-        if (taskId !== "t1" || entryId !== "u2" || mode !== "after-answer")
+        if (taskId !== "t1" || entryId !== "u2" || mode !== "at-entry")
           throw new Error(`unexpected task fork: ${String(taskId)} ${String(entryId)} ${String(mode)}`);
         return doFork();
       });
@@ -256,6 +259,22 @@ for (const viewport of [
       // 初始两条曲线：主线 s1:u1 和 u2 分出的 s1:u4。
       await expect(page.getByTestId("chat-graph-curve")).toHaveCount(2);
       await expect(page.getByTestId("chat-graph-session-title")).toHaveCount(2);
+      await expect(page.getByTestId("chat-graph-node-label")).toContainText("milestone");
+      // AI Output 也是图上的节点；点开时卡片标记 assistant。
+      await page.getByTestId("chat-graph-search").fill("AI reply");
+      const aiTick = page.getByTestId("chat-graph-search-tick");
+      await expect(aiTick).toHaveCount(1);
+      await aiTick.click({ force: true });
+      const aiCard = page.getByTestId("chat-graph-card");
+      await expect(aiCard).toHaveAttribute("data-node-kind", "assistant");
+      await expect(aiCard.getByTestId("chat-graph-rewind-more")).toBeVisible();
+      await expect(aiCard.getByTestId("chat-graph-fork-after-more")).toBeVisible();
+      await page.keyboard.press("Escape");
+      await page.keyboard.press("Escape");
+      await page.getByTestId("chat-graph-search").fill("");
+      const showAll = page.getByTestId("chat-graph-show-all");
+      await expect(showAll).toBeVisible();
+      await expect(showAll).not.toBeChecked();
       // 会话文件的 title 可能为空 / 过期；任务标题优先，且任务标题变化会实时覆盖。
       await expect(page.getByTestId("chat-graph-session-title").first()).toContainText("Graph task");
       const rootCurve = page.locator('[data-testid="chat-graph-curve"][data-curve-id="s1:u1"]');
@@ -265,7 +284,7 @@ for (const viewport of [
       // 同 session 的旧 tree 分支：同色、未激活，实线/虚线由 active 决定。
       await expect(rootCurve).toHaveAttribute("data-active", "true");
       await expect(oldBranch).not.toHaveAttribute("data-active");
-      expect(await rootCurve.getAttribute("data-color-index")).toBe(await oldBranch.getAttribute("data-color-index"));
+      expect(await rootCurve.getAttribute("data-color-hue")).toBe(await oldBranch.getAttribute("data-color-hue"));
       const rootDashes = await rootCurve
         .getByTestId("chat-graph-segment")
         .evaluateAll((paths) =>
@@ -374,7 +393,7 @@ for (const viewport of [
       await collapsed.click();
       await expect(page.getByTestId("chat-graph-curve")).toHaveCount(2);
 
-      // 卡片分叉（after-answer）：新曲线出现，弹窗关闭，侧栏把新会话缩进在 s1 下面。
+      // 卡片分叉（包含当前节点）：新曲线出现，弹窗关闭，侧栏把新会话缩进在 s1 下面。
       await card.getByTestId("chat-graph-fork-after").click();
       await expect(dialog).toBeHidden();
       await expect(folder.locator(".sb-group-toggle")).toBeVisible();
@@ -399,9 +418,7 @@ for (const viewport of [
         );
       expect(forkedDashes.length).toBeGreaterThan(0);
       expect(forkedDashes.every((dash) => dash === null)).toBe(true);
-      expect(await forkedCurve.getAttribute("data-color-index")).not.toBe(
-        await rootCurve.getAttribute("data-color-index"),
-      );
+      expect(await forkedCurve.getAttribute("data-color-hue")).not.toBe(await rootCurve.getAttribute("data-color-hue"));
       await page.getByTestId("chat-graph-dialog-close").click();
       await expect(dialog).toBeHidden();
 

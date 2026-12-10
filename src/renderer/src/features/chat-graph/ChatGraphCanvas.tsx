@@ -10,7 +10,7 @@ import {
   type PointerEvent as ReactPointerEvent,
   type WheelEvent as ReactWheelEvent,
 } from "react";
-import type { ForkMode } from "../../../../shared/ipc.ts";
+
 import {
   projectGraphCurvePath,
   projectGraphPointAtLength,
@@ -26,8 +26,6 @@ import {
 import { useT } from "../../i18n/use-t.ts";
 import { ChatGraphCard } from "./ChatGraphCard.tsx";
 
-const laneColors = ["--chart-1", "--chart-2", "--chart-3", "--chart-4", "--chart-5", "--chart-6"] as const;
-const tickRadius = 140;
 const tickSnap = 24;
 const handleRadius = 24;
 /** 端点热区半径（屏幕像素）：大于可见圆点，按下时优先于画布平移。 */
@@ -57,8 +55,9 @@ function distance(a: ProjectChatGraphPoint, b: ProjectChatGraphPoint): number {
   return Math.hypot(a.x - b.x, a.y - b.y);
 }
 
-function sessionColor(index: number): string {
-  return `var(${laneColors[index % laneColors.length]})`;
+/** 色相来自 session id 哈希；明度/彩度沿用主题的 chart-1，保证不同主题风格一致。 */
+function sessionColor(hue: number): string {
+  return `oklch(from var(--chart-1) l c ${hue})`;
 }
 
 /** 标题的屏幕字号：随缩放亚线性阻尼，避免放大后过大、缩小后不可读。 */
@@ -129,9 +128,9 @@ export interface ChatGraphCanvasProps {
   adjustments: ProjectChatGraphAdjustments;
   sessionTitleOf(sessionId: string): string;
   onAdjust(curveId: string, adjustment: ProjectChatGraphCurveAdjustment): void;
-  onFork(node: ProjectChatGraphLayoutNode, mode: ForkMode): void;
+  onFork(node: ProjectChatGraphLayoutNode, include: boolean): void;
   onOpen(node: ProjectChatGraphLayoutNode): void;
-  onBranch(node: ProjectChatGraphLayoutNode, summarize: boolean): void;
+  onBranch(node: ProjectChatGraphLayoutNode, include: boolean, summarize: boolean): void;
   onLabel(node: ProjectChatGraphLayoutNode, label: string | null): Promise<void>;
   onToggleCollapse(nodeKey: string): void;
   onHoverNode(node: ProjectChatGraphLayoutNode | null): void;
@@ -416,23 +415,18 @@ export function ChatGraphCanvas(props: ChatGraphCanvasProps) {
 
   const visibleTicks = useMemo(() => {
     if (selected === null) return [];
-    return selected.ticks
-      .map((tick) => {
-        const node = nodeByKey.get(tick.nodeKey);
-        const always =
-          tick.nodeKey === selectedTick || node?.label !== null || props.matched?.has(tick.nodeKey) === true;
-        const d = pointer === null ? Number.POSITIVE_INFINITY : distance(pointer, tick.point);
-        const visible = always || d <= tickRadius / viewport.zoom;
-        const alpha =
-          always || d <= (tickRadius * 0.75) / viewport.zoom
-            ? 1
-            : clamp((tickRadius / viewport.zoom - d) / ((tickRadius * 0.25) / viewport.zoom), 0, 1);
-        const horizontal = pointer === null ? Number.POSITIVE_INFINITY : Math.abs(pointer.x - tick.point.x);
-        const sigma = 72 / viewport.zoom;
-        const envelope = projectGraphTickEnvelope(horizontal, sigma);
-        return { tick, node, visible, alpha, heightFactor: always ? 1 : 0.28 + 0.72 * envelope };
-      })
-      .filter((item) => item.visible);
+    // 选中分支的时间轴铺满整段水平线：可见范围由曲线长度决定，不再用固定鼠标半径裁掉两端。
+    // 鼠标只控制高斯波包的高度，因此线两侧的空白 margin 也不会再固定成 140px。
+    const flatScreen = Math.max(1, (selected.p1.x - selected.tangentX) * viewport.zoom);
+    const sigmaScreen = Math.max(72, flatScreen * 0.32);
+    return selected.ticks.map((tick) => {
+      const node = nodeByKey.get(tick.nodeKey);
+      const always = tick.nodeKey === selectedTick || node?.label !== null || props.matched?.has(tick.nodeKey) === true;
+      const horizontalScreen =
+        pointer === null ? Number.POSITIVE_INFINITY : Math.abs(pointer.x - tick.point.x) * viewport.zoom;
+      const envelope = projectGraphTickEnvelope(horizontalScreen, sigmaScreen);
+      return { tick, node, alpha: 1, heightFactor: always ? 1 : 0.28 + 0.72 * envelope };
+    });
   }, [nodeByKey, pointer, props.matched, selected, selectedTick, viewport.zoom]);
 
   const searchTicks = useMemo(() => {
@@ -529,7 +523,7 @@ export function ChatGraphCanvas(props: ChatGraphCanvasProps) {
                 data-curve-id={curve.id}
                 data-selected={isSelected || undefined}
                 data-active={curve.active || undefined}
-                data-color-index={curve.colorIndex}
+                data-color-hue={curve.colorHue}
               >
                 <path
                   d={path}
@@ -550,7 +544,7 @@ export function ChatGraphCanvas(props: ChatGraphCanvasProps) {
                       key={`glow-${index}`}
                       d={segment.path}
                       fill="none"
-                      stroke={sessionColor(curve.colorIndex)}
+                      stroke={sessionColor(curve.colorHue)}
                       strokeWidth={9 / viewport.zoom}
                       strokeLinecap="round"
                       strokeDasharray={segment.active ? undefined : `${6 / viewport.zoom} ${5 / viewport.zoom}`}
@@ -563,7 +557,7 @@ export function ChatGraphCanvas(props: ChatGraphCanvasProps) {
                     key={`segment-${index}`}
                     d={segment.path}
                     fill="none"
-                    stroke={sessionColor(curve.colorIndex)}
+                    stroke={sessionColor(curve.colorHue)}
                     strokeWidth={(isSelected ? 3.5 : 2) / viewport.zoom}
                     strokeLinecap="round"
                     strokeDasharray={segment.active ? undefined : `${6 / viewport.zoom} ${5 / viewport.zoom}`}
@@ -594,7 +588,7 @@ export function ChatGraphCanvas(props: ChatGraphCanvasProps) {
                       y={titleY}
                       fontSize={screenFontSize / viewport.zoom}
                       dominantBaseline={curve.titleAbove ? "text-after-edge" : "text-before-edge"}
-                      fill={sessionColor(curve.colorIndex)}
+                      fill={sessionColor(curve.colorHue)}
                       stroke="var(--bg-sunken)"
                       strokeWidth={3 / viewport.zoom}
                       strokeLinejoin="round"
@@ -609,27 +603,71 @@ export function ChatGraphCanvas(props: ChatGraphCanvasProps) {
                     </text>
                   );
                 })()}
-                {curve.ticks.map((tick) => {
+                {curve.ticks.map((tick, index) => {
                   const node = nodeByKey.get(tick.nodeKey);
                   if (node === undefined || node.label === null) return null;
+                  // 标签常驻在刻度旁：用短引线把文字挂到线的一侧；同一曲线上下交替，避开 session 标题。
+                  const above = curve.titleAbove ? index % 2 === 1 : index % 2 === 0;
+                  const labelY = tick.point.y + (above ? -12 : 12) / viewport.zoom;
+                  const label = node.label.length > 14 ? `${node.label.slice(0, 13)}…` : node.label;
                   return (
-                    <circle
+                    <g
                       key={`label-${tick.nodeKey}`}
-                      cx={tick.point.x}
-                      cy={tick.point.y}
-                      r={3 / viewport.zoom}
-                      fill={sessionColor(curve.colorIndex)}
-                      stroke="var(--bg-sunken)"
-                      strokeWidth={1 / viewport.zoom}
                       data-graph-interactive
-                      data-testid="chat-graph-label-dot"
-                      aria-label={node.label}
-                      onPointerDown={(event) => event.stopPropagation()}
-                      onClick={(event) => {
-                        event.stopPropagation();
-                        selectTick(curve, tick);
-                      }}
-                    />
+                      data-testid="chat-graph-node-label"
+                      data-node-kind={node.kind}
+                    >
+                      <line
+                        x1={tick.point.x}
+                        y1={tick.point.y}
+                        x2={tick.point.x}
+                        y2={labelY}
+                        stroke={sessionColor(curve.colorHue)}
+                        strokeWidth={1 / viewport.zoom}
+                        opacity={0.7}
+                        pointerEvents="none"
+                      />
+                      <circle
+                        cx={tick.point.x}
+                        cy={tick.point.y}
+                        r={2.5 / viewport.zoom}
+                        fill={sessionColor(curve.colorHue)}
+                        stroke="var(--bg-sunken)"
+                        strokeWidth={1 / viewport.zoom}
+                        pointerEvents="none"
+                        data-testid="chat-graph-label-dot"
+                      />
+                      <text
+                        x={tick.point.x + 3 / viewport.zoom}
+                        y={labelY}
+                        textAnchor="middle"
+                        dominantBaseline="middle"
+                        fontSize={10 / viewport.zoom}
+                        fill={sessionColor(curve.colorHue)}
+                        stroke="var(--bg-sunken)"
+                        strokeWidth={3 / viewport.zoom}
+                        strokeLinejoin="round"
+                        paintOrder="stroke"
+                        pointerEvents="none"
+                        aria-label={node.label}
+                      >
+                        {label}
+                      </text>
+                      <rect
+                        x={tick.point.x - 14 / viewport.zoom}
+                        y={Math.min(tick.point.y, labelY) - 8 / viewport.zoom}
+                        width={28 / viewport.zoom}
+                        height={Math.abs(labelY - tick.point.y) + 16 / viewport.zoom}
+                        fill="transparent"
+                        pointerEvents="all"
+                        cursor="pointer"
+                        onPointerDown={(event) => event.stopPropagation()}
+                        onClick={(event) => {
+                          event.stopPropagation();
+                          selectTick(curve, tick);
+                        }}
+                      />
+                    </g>
                   );
                 })}
                 {(["start", "end"] as const).map((end) => {
@@ -643,7 +681,7 @@ export function ChatGraphCanvas(props: ChatGraphCanvasProps) {
                         cy={point.y}
                         r={(hot ? 6 : 4.5) / viewport.zoom}
                         fill="var(--bg-overlay)"
-                        stroke={sessionColor(curve.colorIndex)}
+                        stroke={sessionColor(curve.colorHue)}
                         strokeWidth={2 / viewport.zoom}
                         pointerEvents="none"
                         data-testid="chat-graph-handle"
@@ -711,7 +749,7 @@ export function ChatGraphCanvas(props: ChatGraphCanvasProps) {
             const length = ((locked ? 22 : hot || matched ? 20 : 12) * heightFactor) / viewport.zoom;
             const width = (locked ? 2.5 : hot || matched ? 2 : 1.5) / viewport.zoom;
             const color = locked
-              ? sessionColor(selected?.colorIndex ?? 0)
+              ? sessionColor(selected?.colorHue ?? 0)
               : matched
                 ? "var(--accent)"
                 : hot

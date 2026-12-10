@@ -21,7 +21,7 @@ export const sidebar = {
   newInProject: "New task in this project",
   label: "Tasks",
   projectMenu: "Project menu",
-  chatGraph: "Open Chat Graph",
+  chatGraph: "Chat Graph",
   openFolder: "Open folder",
   showMore: "Show {n} more",
   toggleProject: "Expand or collapse {project}",
