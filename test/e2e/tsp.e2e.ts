@@ -1817,14 +1817,17 @@ test("对话里的文件路径：单击复制绝对路径，Ctrl+点击和右键
     await launched.app.evaluate(({ clipboard }) => clipboard.writeText(""));
     await link.click();
     await expect.poll(clipboard).toBe(path.join(project, "calc.py"));
+    await expect(page.getByTestId("toasts")).toContainText("已复制");
     await expect(page.getByTestId("file-preview")).toHaveCount(0);
 
     await link.click({ button: "right" });
     const menu = page.getByTestId("path-link-menu");
     await expect(menu).toBeVisible();
     await expect(menu).toHaveClass(/ui-menu/);
-    await expect(page.getByTestId("path-link-menu-studio")).toContainText("用 Studio 打开");
+    await expect(page.getByTestId("path-link-menu-studio")).toContainText("用 OMP Studio 打开");
+    await expect(page.getByTestId("path-link-menu-studio").locator("svg")).toHaveCount(1);
     await expect(page.getByTestId("path-link-menu-system")).toContainText("用系统默认应用打开");
+    await expect(page.getByTestId("path-link-menu-system").locator("img")).toHaveCount(1);
     await page.getByTestId("path-link-menu-studio").click();
     await expect(page.getByTestId("file-preview")).toBeVisible();
     await expect(page.getByTestId("file-preview-name")).toHaveText("calc.py");
@@ -1898,6 +1901,32 @@ test("对话里的反引号路径：行内代码里的存在路径也可以用 C
     await expect(link).toBeVisible({ timeout: 30_000 });
     await link.click({ modifiers: ["Control"] });
     await expect(page.getByTestId("file-preview-name")).toHaveText("calc space.py");
+  } finally {
+    await cleanup();
+    await rm(fixtureRoot, { recursive: true, force: true, maxRetries: 10 });
+  }
+});
+
+test("对话里的围栏代码块路径：带行号的路径可点击，并在 Studio 预览里定位到该行", async () => {
+  test.setTimeout(120_000);
+  const fixtureRoot = await mkdtemp(path.join(os.tmpdir(), "omp fenced path "));
+  const fixture = path.join(fixtureRoot, "fenced.jsonl");
+  const source = await readFile(path.join(root, "fixtures", "tsp", "resume.jsonl"), "utf8");
+  await writeFile(fixture, source.replaceAll("**calc.py**", "```\\ncalc.py:2\\n```"), "utf8");
+  const { launched, project, cleanup } = await start(fixture);
+  try {
+    const { page } = launched;
+    await page.evaluate(async () => {
+      const [project] = await globalThis.studio.listProjects();
+      await globalThis.studio.createTask({ projectId: project!.id });
+    });
+    await writeFile(path.join(project, "calc.py"), "def add(a, b):\n    return a + b\n", "utf8");
+    await openTaskRow(page);
+    const link = page.locator('.md-codeblock [data-testid="path-link"]').filter({ hasText: "calc.py" }).first();
+    await expect(link).toBeVisible({ timeout: 30_000 });
+    await link.click({ modifiers: ["Control"] });
+    await expect(page.getByTestId("file-preview-name")).toHaveText("calc.py");
+    await expect(page.locator('.file-preview-body .md-line[data-line="2"][data-focus]')).toBeVisible();
   } finally {
     await cleanup();
     await rm(fixtureRoot, { recursive: true, force: true, maxRetries: 10 });

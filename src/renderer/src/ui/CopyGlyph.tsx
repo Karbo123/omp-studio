@@ -9,7 +9,7 @@ import { CHECK_GLYPH, COPY_GLYPH } from "./morph-glyphs.ts";
 const COPIED_MS = 1200;
 
 /** copy(text) 写系统剪贴板；成功后 copied 为 true，COPIED_MS 后变回（停留期间再复制从头计时）。失败弹错误 toast。 */
-export function useCopy(): { copied: boolean; copy(text: string): void } {
+export function useCopy(): { copied: boolean; copy(text: string, onCopied?: () => void): void } {
   // 每次成功加一：连点时计时器跟着重来。
   const [stamp, setStamp] = useState(0);
   useEffect(() => {
@@ -17,8 +17,11 @@ export function useCopy(): { copied: boolean; copy(text: string): void } {
     const timer = setTimeout(() => setStamp(0), COPIED_MS);
     return () => clearTimeout(timer);
   }, [stamp]);
-  const copy = useCallback((text: string) => {
-    navigator.clipboard.writeText(text).then(() => setStamp((value) => value + 1), reportErrorNow);
+  const copy = useCallback((text: string, onCopied?: () => void) => {
+    navigator.clipboard.writeText(text).then(() => {
+      setStamp((value) => value + 1);
+      onCopied?.();
+    }, reportErrorNow);
   }, []);
   return { copied: stamp !== 0, copy };
 }

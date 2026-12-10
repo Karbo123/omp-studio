@@ -34,11 +34,17 @@ export function PreviewPage({
   path,
   snippet,
   fromLink,
+  line,
+  endLine,
+  column,
 }: {
   target: ProjectFilesTarget;
   path: string | null;
   snippet: Snippet | null;
   fromLink: boolean;
+  line?: number | undefined;
+  endLine?: number | undefined;
+  column?: number | undefined;
 }) {
   const t = useT();
   const [load, setLoad] = useState<Load>({ state: "loading" });
@@ -252,6 +258,9 @@ export function PreviewPage({
             imageRef={imageRef}
             isMarkdown={isMarkdown}
             isMermaid={isMermaid}
+            focusLine={line}
+            focusEndLine={endLine}
+            focusColumn={column}
             onExternal={taskId === null ? null : () => run(file.canOpen ? "openTaskFile" : "revealTaskFile")}
           />
         )}

@@ -35,14 +35,6 @@ export function filterTreeNodes(nodes: readonly SessionTreeNode[], query: string
   });
 }
 
-/** 同一个查询，但按节点问：分支图里匹配的高亮、其余淡化（列表里是直接过滤掉）。 */
-export function nodeMatches(node: SessionTreeNode, query: string): boolean {
-  const words = searchWords(query);
-  if (words.length === 0) return true;
-  const haystack = searchable(node);
-  return words.every((word) => haystack.includes(word));
-}
-
 /** 搜索框的字 → 词：空白分词、不分大小写。 */
 function searchWords(query: string): string[] {
   return query

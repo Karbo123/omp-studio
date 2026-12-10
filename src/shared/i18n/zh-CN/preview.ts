@@ -16,7 +16,7 @@ export const preview = {
   loading: "正在读取…",
   copyPath: "复制路径",
   openInFileManager: "在文件管理器中打开",
-  pathOpenStudio: "用 Studio 打开",
+  pathOpenStudio: "用 OMP Studio 打开",
   pathOpenSystem: "用系统默认应用打开",
   pathMenu: "路径操作",
   pathLinkTitle: "单击复制 · {mod}+点击打开 · {path}",

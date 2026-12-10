@@ -24,7 +24,17 @@ export function openPathLinkInStudio(taskId: TaskId, target: ResolvedPathLink, f
     openPathLinkWithSystem(target.path);
     return;
   }
-  openFilePreview(taskId, target.path);
+  openFilePreview(
+    taskId,
+    target.path,
+    target.line === undefined
+      ? undefined
+      : {
+          line: target.line,
+          ...(target.endLine === undefined ? {} : { endLine: target.endLine }),
+          ...(target.column === undefined ? {} : { column: target.column }),
+        },
+  );
   showView("conversation");
 }
 

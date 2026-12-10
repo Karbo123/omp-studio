@@ -7,19 +7,41 @@ import { createContext, useContext, useEffect, useMemo, useState, type ReactNode
 import type { PathCandidate } from "../../../shared/path-links.ts";
 import { findPathCandidates, findWholePathCandidate } from "../../../shared/path-links.ts";
 import type { ResolvedPathLink, TaskId } from "../../../shared/ipc.ts";
+import { markHeight, markWidth } from "../../../shared/ui/pixel-pi.ts";
 import { primaryMod, shortcutLabel } from "../app/platform-keys.ts";
 import { openPathLinkInStudio, openPathLinkWithSystem } from "../features/file-preview/path-link-actions.ts";
+import { pushToast } from "../features/dialogs/index.ts";
 import { useT } from "../i18n/use-t.ts";
 import { useCopy } from "../ui/CopyGlyph.tsx";
+import { FileTypeIcon } from "../ui/FileTypeIcon.tsx";
 import { Menu } from "../ui/Menu.tsx";
+import { PiMark } from "../ui/PiMark.tsx";
 
 const NO_SUPPRESSED_PATHS: ReadonlySet<string> = new Set();
 /** 外层把「同一段文字里另一个更长路径的前缀文件夹」传下来（跨 Markdown token / TSP span）。 */
 export const PathLinkSuppressions = createContext<ReadonlySet<string>>(NO_SUPPRESSED_PATHS);
 
+function candidateKey(candidate: PathCandidate): string {
+  return `${candidate.text}${candidate.selector ?? ""}`;
+}
+
+function StudioMark() {
+  return (
+    <svg
+      width={16}
+      height={16}
+      viewBox={`0 0 ${markWidth} ${markHeight}`}
+      shapeRendering="crispEdges"
+      aria-hidden="true"
+    >
+      <PiMark />
+    </svg>
+  );
+}
+
 function useResolvedPaths(taskId: TaskId, candidates: readonly PathCandidate[]): ReadonlyMap<string, ResolvedPathLink> {
   const [resolved, setResolved] = useState<ReadonlyMap<string, ResolvedPathLink>>(new Map());
-  const paths = useMemo(() => [...new Set(candidates.map((candidate) => candidate.text))], [candidates]);
+  const paths = useMemo(() => [...new Set(candidates.map(candidateKey))], [candidates]);
   const key = paths.join("\0");
   useEffect(() => {
     if (paths.length === 0) {
@@ -50,11 +72,14 @@ function plainOrNode(renderPlain: ((text: string) => ReactNode) | undefined, tex
 export function PathText({
   text,
   taskId,
+  selector,
   renderPlain,
   code = false,
 }: {
   text: string;
   taskId: TaskId;
+  /** A line/range suffix that is not part of the visible link text. */
+  selector?: string | undefined;
   renderPlain?: ((text: string) => ReactNode) | undefined;
   code?: boolean;
 }) {
@@ -65,16 +90,19 @@ export function PathText({
   const mod = shortcutLabel("Ctrl");
   const fullCandidate = useMemo(() => {
     if (!code) return null;
-    const candidate = findWholePathCandidate(text);
+    const candidate = findWholePathCandidate(`${text}${selector ?? ""}`);
     return candidate !== null && !suppressed.has(candidate.text) ? candidate : null;
-  }, [text, code, suppressed]);
+  }, [text, selector, code, suppressed]);
   const candidates = useMemo(() => {
     const found = findPathCandidates(text).filter((candidate) => !suppressed.has(candidate.text));
     if (fullCandidate === null) return found;
-    if (found.some((candidate) => candidate.start === fullCandidate.start && candidate.end === fullCandidate.end)) {
-      return found;
-    }
-    return [fullCandidate, ...found];
+    // 行内代码的 selector（`:12`）不在显示文字里：命中的那个候选要换成带 selector 的版本，
+    // 否则解析请求只带路径，预览拿不到行号。
+    return found.some((candidate) => candidate.start === fullCandidate.start && candidate.end === fullCandidate.end)
+      ? found.map((candidate) =>
+          candidate.start === fullCandidate.start && candidate.end === fullCandidate.end ? fullCandidate : candidate,
+        )
+      : [fullCandidate, ...found];
   }, [text, fullCandidate, suppressed]);
   const resolved = useResolvedPaths(taskId, candidates);
   const [menu, setMenu] = useState<{
@@ -83,9 +111,30 @@ export function PathText({
     returnFocus: HTMLElement;
     target: ResolvedPathLink;
   } | null>(null);
+  const [systemIcon, setSystemIcon] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (menu === null) {
+      setSystemIcon(null);
+      return;
+    }
+    let cancelled = false;
+    window.studio.getPathIcon(menu.target.path).then(
+      (icon) => {
+        if (!cancelled) setSystemIcon(icon);
+      },
+      () => {
+        if (!cancelled) setSystemIcon(null);
+      },
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [menu]);
+
   if (candidates.length === 0) return <>{plainOrNode(renderPlain, text)}</>;
 
-  const fullResolved = fullCandidate === null ? undefined : resolved.get(fullCandidate.text);
+  const fullResolved = fullCandidate === null ? undefined : resolved.get(candidateKey(fullCandidate));
   const visibleCandidates =
     fullCandidate !== null && (fullResolved === undefined ? /\s/.test(text) : fullResolved.kind !== "missing")
       ? [fullCandidate]
@@ -94,7 +143,7 @@ export function PathText({
   let cursor = 0;
   for (const candidate of visibleCandidates) {
     if (candidate.start > cursor) parts.push(plainOrNode(renderPlain, text.slice(cursor, candidate.start)));
-    const target = resolved.get(candidate.text);
+    const target = resolved.get(candidateKey(candidate));
     if (target === undefined || target.kind === "missing") {
       parts.push(plainOrNode(renderPlain, candidate.text));
     } else {
@@ -110,7 +159,7 @@ export function PathText({
             event.preventDefault();
             event.stopPropagation();
             if (primaryMod(event) || event.detail === 0) openPathLinkInStudio(taskId, target);
-            else copy(target.path);
+            else copy(target.path, () => pushToast({ message: t("common.copied"), durationMs: 1600 }));
           }}
           onKeyDown={(event) => {
             // Keyboard activation still opens (a plain click now copies).
@@ -144,12 +193,19 @@ export function PathText({
           {
             id: "studio",
             label: t("preview.pathOpenStudio"),
+            icon: <StudioMark />,
             testId: "path-link-menu-studio",
             onSelect: () => openPathLinkInStudio(taskId, menu.target, true),
           },
           {
             id: "system",
             label: t("preview.pathOpenSystem"),
+            icon:
+              systemIcon === null ? (
+                <FileTypeIcon name={menu.target.path} size={16} />
+              ) : (
+                <img className="ui-menu-appicon" src={systemIcon} alt="" />
+              ),
             testId: "path-link-menu-system",
             onSelect: () => openPathLinkWithSystem(menu.target.path),
           },

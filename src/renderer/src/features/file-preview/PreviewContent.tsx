@@ -44,6 +44,9 @@ interface ContentProps {
   isMarkdown: boolean;
   /** 回答里的 mermaid 片段（snippet.ts）：渲染时和回答里一样由代码块画成图。 */
   isMermaid: boolean;
+  focusLine?: number | undefined;
+  focusEndLine?: number | undefined;
+  focusColumn?: number | undefined;
   onExternal: (() => void) | null;
 }
 
@@ -148,6 +151,9 @@ export function PreviewContent({
   imageRef,
   isMarkdown,
   isMermaid,
+  focusLine,
+  focusEndLine,
+  focusColumn,
   onExternal,
 }: ContentProps) {
   const t = useT();
@@ -169,15 +175,45 @@ export function PreviewContent({
     case "image": {
       const src = file.imageUrl ?? "";
       // 片段的 svg 带着原文（text）；svg 文件只有 data URL，源码从它还原（只有 svg 有源码视图）。
-      if (source) return <CodeBlock code={file.text ?? decodeDataUrl(src)} lang="xml" closed />;
+      if (source)
+        return (
+          <CodeBlock
+            code={file.text ?? decodeDataUrl(src)}
+            lang="xml"
+            closed
+            focusLine={focusLine}
+            focusEndLine={focusEndLine}
+            focusColumn={focusColumn}
+          />
+        );
       return <ImageView src={src} alt={t("preview.imageAlt", { name })} zoom={zoom} imageRef={imageRef} />;
     }
     case "html":
-      if (source) return <CodeBlock code={file.text ?? ""} lang="html" closed />;
+      if (source)
+        return (
+          <CodeBlock
+            code={file.text ?? ""}
+            lang="html"
+            closed
+            focusLine={focusLine}
+            focusEndLine={focusEndLine}
+            focusColumn={focusColumn}
+          />
+        );
       return <HtmlFrame html={file.text ?? ""} scripts={scripts} title={t("preview.htmlTitle", { name })} />;
     case "text":
       if (isMermaid)
-        return <CodeBlock code={file.text ?? ""} lang="mermaid" closed view={source ? "source" : "figure"} />;
+        return (
+          <CodeBlock
+            code={file.text ?? ""}
+            lang="mermaid"
+            closed
+            view={source ? "source" : "figure"}
+            focusLine={focusLine}
+            focusEndLine={focusEndLine}
+            focusColumn={focusColumn}
+          />
+        );
       if (isMarkdown && !source) {
         return (
           <div className="file-preview-md" data-testid="file-preview-md">
@@ -185,6 +221,15 @@ export function PreviewContent({
           </div>
         );
       }
-      return <CodeBlock code={file.text ?? ""} lang={ext} closed />;
+      return (
+        <CodeBlock
+          code={file.text ?? ""}
+          lang={ext}
+          closed
+          focusLine={focusLine}
+          focusEndLine={focusEndLine}
+          focusColumn={focusColumn}
+        />
+      );
   }
 }

@@ -83,7 +83,9 @@ function createContext(
     openLink: (href) => {
       window.studio.openExternal(href).catch((error: unknown) => reportError(t, error));
     },
-    renderCode: ({ code, lang, closed }): ReactNode => <CodeBlock code={code} lang={lang} closed={closed} />,
+    renderCode: ({ code, lang, closed }): ReactNode => (
+      <CodeBlock code={code} lang={lang} closed={closed} taskId={pathTaskId} />
+    ),
     renderText,
     renderPathText:
       pathTaskId === undefined

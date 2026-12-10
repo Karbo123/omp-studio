@@ -114,6 +114,9 @@ test("/tree：studio 的会话树面板列出会话文件里的用户消息；�
     await expect(panel.getByTestId("session-tree-fork")).toHaveCount(2);
 
     await nodes.nth(1).click();
+    await expect.poll(() => launched.app.evaluate(({ clipboard }) => clipboard.readText())).toBe(BETA_TEXT);
+    await expect(page.getByTestId("toasts")).toContainText("已复制");
+    await panel.getByTestId("session-tree-jump").nth(1).click();
     await expect(panel).toHaveCount(0);
     await expect(input).toHaveValue(BETA_TEXT, { timeout: 20_000 });
     expect(await received()).toEqual([
@@ -322,7 +325,8 @@ test("回溯并摘要：勾选面板底部的开关再选一条消息，omp 收�
     const panel = page.getByTestId("session-tree");
     await expect(panel).toBeVisible();
     await panel.getByTestId("session-tree-summarize").check();
-    await panel.getByTestId("session-tree-node").nth(1).click();
+    await panel.getByTestId("session-tree-node").nth(1).hover();
+    await panel.getByTestId("session-tree-jump").nth(1).click();
     await expect(panel).toHaveCount(0, { timeout: 30_000 });
     await expect(input).toHaveValue(BETA_TEXT, { timeout: 20_000 });
     expect((await received()).map((event) => event["ev"])).toEqual(["send", "select", "action", "edit"]);
@@ -391,7 +395,8 @@ test("回溯重画对话后，之前的 omp 状态行随旧节点消失，不挂
     await input.fill("/tree");
     await page.keyboard.press("Enter");
     const panel = page.getByTestId("session-tree");
-    await panel.getByTestId("session-tree-node").nth(0).click();
+    await panel.getByTestId("session-tree-node").nth(0).hover();
+    await panel.getByTestId("session-tree-jump").nth(0).click();
     await expect(panel).toHaveCount(0, { timeout: 30_000 });
     await expect(notes).toHaveText(["Navigated to selected point"]);
   } finally {
@@ -554,86 +559,6 @@ test("omp 19 的回溯换新会话文件：状态行带 Undo 按钮，点了发 
     await expect.poll(() => followed(original), { timeout: 30_000 }).toBe("");
     await expect(page.getByTestId("task-row")).toHaveCount(1);
     await expect(sessions).toHaveCount(0);
-  } finally {
-    await cleanup();
-  }
-});
-
-// 分支图（git 提交图的读法）：每个用户消息一个节点（圆圈里是第几轮），一条分支一条 lane。会话是 branched：
-// ALPHA →（BETA 是被放弃的分支 / GAMMA 是当前分支）。右上角的 workflow 入口在这里不出现（临时配置目录里没有插件登记）。
-test("分支图：节点和连线、收起 / 展开分叉点、搜索淡化、右键菜单、点节点回溯", async () => {
-  test.setTimeout(120_000);
-  const { launched, cleanup } = await start("session-tree", "branched", {
-    // 空的配置目录（临时工作目录里的，跟着 cleanup 一起删）：没装 omp-dynamic-workflows。
-    env: (sessionFile) => ({ PI_CONFIG_DIR: path.join(path.dirname(path.dirname(sessionFile)), "config") }),
-  });
-  try {
-    const { page } = launched;
-    const input = page.getByTestId("composer-input");
-    // 没装 workflow 插件：右上角没有入口（面板永远是空的）。
-    await expect(page.getByTestId("topbar-workflows")).toHaveCount(0);
-    await input.fill("/tree");
-    await page.keyboard.press("Enter");
-    const panel = page.getByTestId("session-tree");
-    await expect(panel).toBeVisible();
-    // 默认还是列表（键盘 / 读屏走它）。
-    await expect(panel.getByTestId("session-tree-node")).toHaveCount(3);
-
-    await panel.getByTestId("session-tree-view-graph").click();
-    const graph = panel.getByTestId("session-tree-graph");
-    await expect(graph).toBeVisible();
-    const nodes = graph.getByTestId("session-tree-graph-node");
-    await expect(nodes).toHaveCount(3);
-    // 直线：ALPHA 分叉出去的两条（BETA 被放弃、GAMMA 当前分支）。
-    await expect(graph.locator(".react-flow__edge")).toHaveCount(2);
-    // 圆圈里是轮次（会话文件顺序），旁边是摘要。
-    await expect(graph.locator('[data-entry-id="beac8e08"]')).toContainText("1");
-    await expect(graph.locator('[data-entry-id="47b8e31d"]')).toContainText("3");
-    // 切过来时选中的是当前节点（GAMMA）；方向键在图里移动，Home / End 到两头（焦点在画布上，按键冒泡给面板）。
-    await expect(graph.locator('[data-entry-id="47b8e31d"]')).toHaveAttribute("data-active", "true");
-    await page.keyboard.press("ArrowUp");
-    await expect(graph.locator('[data-entry-id="b772c2f5"]')).toHaveAttribute("data-active", "true");
-    await page.keyboard.press("Home");
-    await expect(graph.locator('[data-entry-id="beac8e08"]')).toHaveAttribute("data-active", "true");
-    await page.keyboard.press("End");
-    await expect(graph.locator('[data-entry-id="47b8e31d"]')).toHaveAttribute("data-active", "true");
-
-    // 收起 ALPHA（2 条子分支）：子孙都不画，按钮上是藏了几条。
-    const alpha = graph.locator('[data-entry-id="beac8e08"]');
-    await alpha.getByRole("button").click();
-    await expect(nodes).toHaveCount(1);
-    await expect(alpha.getByRole("button")).toHaveText("+2");
-    // 再点一次展开。
-    await alpha.getByRole("button").click();
-    await expect(nodes).toHaveCount(3);
-
-    // 搜索：不匹配的节点淡化（不隐藏，分支形状还在）。
-    await panel.getByTestId("session-tree-search").fill("gamma");
-    await expect(graph.locator('[data-entry-id="beac8e08"]')).toHaveAttribute("data-match", "false");
-    await expect(graph.locator('[data-entry-id="47b8e31d"]')).not.toHaveAttribute("data-match", "false");
-    await panel.getByTestId("session-tree-search").fill("");
-
-    // 缩放不崩：滚轮缩放后节点还在。
-    const box = (await graph.boundingBox())!;
-    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
-    await page.mouse.wheel(0, -120);
-    await expect(nodes).toHaveCount(3);
-
-    // 右键分叉点：菜单里有收起（有子分支才有）、分叉、标签、回溯、复制条目 id。
-    await alpha.click({ button: "right" });
-    const menu = page.getByTestId("session-tree-menu");
-    await expect(menu).toBeVisible();
-    await expect(menu.getByRole("menuitem", { name: "收起这条分支" })).toBeVisible();
-    await expect(menu.getByRole("menuitem", { name: "从这里分叉" })).toBeVisible();
-    await expect(menu.getByRole("menuitem", { name: "回到这条消息之前" })).toBeVisible();
-    await menu.getByRole("menuitem", { name: "复制条目 ID" }).click();
-    await expect(menu).toHaveCount(0);
-
-    // 点节点 = 和列表里点一行一样：回到那条消息之前，文字进输入框。第一次点就要生效
-    // （悬停只更新提示行，不能重建节点：React Flow 的节点在 mousedown 和 mouseup 之间被换掉，click 就不发给节点了）。
-    await graph.locator('[data-entry-id="b772c2f5"]').click({ position: { x: 12, y: 12 } });
-    await expect(panel).toHaveCount(0);
-    await expect(input).toHaveValue(BETA_TEXT, { timeout: 20_000 });
   } finally {
     await cleanup();
   }

@@ -121,6 +121,10 @@ export interface ResolvedPathLink {
   relative: string | null;
   /** Whether the Studio preview panel can render this file directly. */
   previewable: boolean;
+  /** Parsed line/range/column suffix (`:12`, `:12-14`, `:40:7`, `#L10`). */
+  line?: number;
+  endLine?: number;
+  column?: number;
 }
 
 /** 文件树的一项（目录里的直接子项）；ignored = 被 .gitignore 忽略（界面调暗，不隐藏）。 */
@@ -1495,6 +1499,8 @@ export interface StudioInvokeApi {
   resolvePathLinks(taskId: TaskId, paths: readonly string[]): Promise<ResolvedPathLink[]>;
   /** Open an existing local file or folder with the OS default action (Ctrl+right-click menu row 2). */
   openPathWithSystem(path: string): Promise<void>;
+  /** Shell icon for a local file/folder, as a PNG data URL; null when the OS cannot provide one. */
+  getPathIcon(path: string): Promise<string | null>;
   /** 原生文件右键菜单：仅复制完整路径或在系统文件管理器中定位，不读取内容或授予目录权限。 */
   showFileContextMenu(target: ProjectFilesTarget, path: string): Promise<void>;
   /**
@@ -2067,6 +2073,7 @@ export const invokeNames = {
   readLinkedPreviewFile: true,
   resolvePathLinks: true,
   openPathWithSystem: true,
+  getPathIcon: true,
   showFileContextMenu: true,
   registerHtmlPreview: true,
   releaseHtmlPreview: true,

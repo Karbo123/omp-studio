@@ -124,6 +124,9 @@ export function FilePreviewPane({ exitProps }: { exitProps: ExitProps }) {
           path={tab.kind === "file" ? tab.path : null}
           snippet={tab.kind === "snippet" ? tab.snippet : null}
           fromLink={tab.kind === "file" && tab.fromLink}
+          line={tab.kind === "file" ? tab.line : undefined}
+          endLine={tab.kind === "file" ? tab.endLine : undefined}
+          column={tab.kind === "file" ? tab.column : undefined}
         />
       )}
     </section>

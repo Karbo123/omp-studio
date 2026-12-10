@@ -17,11 +17,23 @@ export type PreviewTab =
       root: number | undefined;
       /** 对话里的文件链接：直接只读预览（readLinkedPreviewFile），可以在工作区外。 */
       fromLink: boolean;
+      /** A path-link line selector; the preview scrolls to and highlights it. */
+      line?: number;
+      endLine?: number;
+      column?: number;
     }
   | { id: number; kind: "snippet"; snippet: Snippet };
 
 type NewTab =
-  | { kind: "file"; path: string; root: number | undefined; fromLink: boolean }
+  | {
+      kind: "file";
+      path: string;
+      root: number | undefined;
+      fromLink: boolean;
+      line?: number;
+      endLine?: number;
+      column?: number;
+    }
   | { kind: "snippet"; snippet: Omit<Snippet, "id"> };
 
 interface PreviewState {
@@ -44,7 +56,14 @@ let returnFocus: HTMLElement | null = null;
 
 function sameTab(tab: PreviewTab, next: NewTab): boolean {
   if (tab.kind === "file" && next.kind === "file")
-    return tab.path === next.path && tab.root === next.root && tab.fromLink === next.fromLink;
+    return (
+      tab.path === next.path &&
+      tab.root === next.root &&
+      tab.fromLink === next.fromLink &&
+      tab.line === next.line &&
+      tab.endLine === next.endLine &&
+      tab.column === next.column
+    );
   return (
     tab.kind === "snippet" &&
     next.kind === "snippet" &&
@@ -81,8 +100,20 @@ function openTab(key: TerminalKey, next: NewTab): void {
 }
 
 /** 对话里的文件链接：直接只读预览本机文件（可以在工作区外）。 */
-export function openFilePreview(taskId: TaskId, path: string): void {
-  openTab(taskId, { kind: "file", path, root: undefined, fromLink: true });
+export function openFilePreview(
+  taskId: TaskId,
+  path: string,
+  focus?: { line?: number; endLine?: number; column?: number },
+): void {
+  openTab(taskId, {
+    kind: "file",
+    path,
+    root: undefined,
+    fromLink: true,
+    ...(focus?.line === undefined ? {} : { line: focus.line }),
+    ...(focus?.endLine === undefined ? {} : { endLine: focus.endLine }),
+    ...(focus?.column === undefined ? {} : { column: focus.column }),
+  });
 }
 
 /** 侧栏文件树里点了文件：按树当前的根读取。 */

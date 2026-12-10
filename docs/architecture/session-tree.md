@@ -46,7 +46,7 @@
 - **studio 的做法**（`TspRunner.labelEntry`，`TaskPool.labelTreeEntry`，IPC `labelTreeEntry(taskId, entryId, label|null)`，`#exclusive` 串行）：校验条目可打标签（`isLabellableEntry`）→ `start()` → 要求这一轮已结束 → 清空 omp 输入框 → `send "/tree"` → 等 tree 选择器含该条目且有 `label` 动作（否则 Esc + 报错）→ `select` → `action label` → 等 `input`（`findTreeLabelInput`）→ `edit` 整段替换（文字一致就不发）→ `action label-save` → 等输入框消失 → **无论成败都发 Esc** 关选择器。完成后渲染进程重读会话文件。清除 = 传 null / 空串（omp 源码：`label.trim() || undefined`）。测试：`test/tsp-session-tree.test.ts`（录制逐帧）、`test/task-tsp-tree.test.ts`（假 omp 回放）、`test/session-tree.test.ts`（覆盖 / 清除 / 时间顺序）。
 - **搜索**：面板顶部搜索框（`filterTreeNodes`，`shared/session-tree-view.ts`）按消息文字和标签过滤：空白分词、全部词都要出现、不分大小写；不改缩进和当前标记。不用 omp 选择器的搜索（要在 omp 里打字再读回结果，只读会话文件就够了）。
 - **回溯提示**（`discardedTurns`）：光标在一条用户消息上时提示"回到它之前，当前对话里有 N 轮会离开"。omp 的回溯把叶子移到目标的父条目，原来的消息仍在文件里成为另一条分支，所以是"离开"不是删除。N = 当前分支上不在目标祖先链里的用户消息数；压缩点、摘要节点不算一轮；N = 0 不提示。
-- **界面**：搜索框（`session-tree-search`）里 `↑↓` / `Enter` 照常作用于列表，`Esc` 有字时先清字。`Shift+L` 或行上的标签按钮（`session-tree-label-edit`）让这一行就地变成输入框（`session-tree-label-input`），失败 toast `tree.labelFailed`；任务不空闲时置灰。压缩点行（`data-kind="compaction"`）和摘要行点击无事发生、没有分叉按钮。回溯提示是 `session-tree-discard`（`data-count`）。搜索框右边的「列表 / 分支图」分段切到分支图（每个用户消息一个节点、分叉一行一条 lane、收起 / 展开、右键菜单），见 [session-graph.md](session-graph.md)。
+- **界面**：搜索框（`session-tree-search`）里 `↑↓` / `Enter` 照常作用于列表，`Esc` 有字时先清字。`Shift+L` 或行上的标签按钮（`session-tree-label-edit`）让这一行就地变成输入框（`session-tree-label-input`），失败 toast `tree.labelFailed`；任务不空闲时置灰。压缩点行（`data-kind="compaction"`）和摘要行点击无事发生、没有分叉按钮。回溯提示是 `session-tree-discard`（`data-count`）。点击一行默认复制这条消息的文字；悬停时右侧出现「回到这条消息」（`session-tree-jump`），走原来的回溯动作。
 
 ## 回答上的分叉（2026-11-09，issue #9，仓库所有者批准）
 

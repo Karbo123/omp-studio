@@ -8,6 +8,7 @@ import { homedir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { ResolvedPathLink } from "../../shared/ipc.ts";
+import { parsePathSelector } from "../../shared/path-links.ts";
 import { assertLocalFilePath } from "../ipc/task-file-path.ts";
 
 const MAX_INPUT = 2048;
@@ -71,7 +72,7 @@ export function normalizePathInput(input: string, options: NormalizePathOptions)
   const platform = options.platform ?? process.platform;
   const win = platform === "win32";
   let value = input.trim();
-  if (value.length < 2 || value.length > MAX_INPUT) return null;
+  if (value.length === 0 || value.length > MAX_INPUT) return null;
   if (
     (value.startsWith('"') && value.endsWith('"')) ||
     (value.startsWith("'") && value.endsWith("'")) ||
@@ -165,6 +166,18 @@ async function previewable(file: string, size: number, mtimeMs: number, ext: str
   return value;
 }
 
+function selectorOf(input: string): Pick<ResolvedPathLink, "line" | "endLine" | "column"> {
+  const value = input.trim().replace(/^["'`“‘]|["'`”’]$/g, "");
+  const parsed = parsePathSelector(value.match(LINE_SUFFIX)?.[0] ?? "");
+  return parsed === null
+    ? {}
+    : {
+        ...(parsed.line === undefined ? {} : { line: parsed.line }),
+        ...(parsed.endLine === undefined ? {} : { endLine: parsed.endLine }),
+        ...(parsed.column === undefined ? {} : { column: parsed.column }),
+      };
+}
+
 async function resolveOne(input: string, cwd: string, roots: readonly string[]): Promise<ResolvedPathLink> {
   const missing: ResolvedPathLink = {
     input,
@@ -173,6 +186,7 @@ async function resolveOne(input: string, cwd: string, roots: readonly string[]):
     root: null,
     relative: null,
     previewable: false,
+    ...selectorOf(input),
   };
   const absolute = normalizePathInput(input, { cwd });
   if (absolute === null) return missing;
@@ -200,6 +214,7 @@ async function resolveOne(input: string, cwd: string, roots: readonly string[]):
     root: rootInfo?.root ?? null,
     relative: rootInfo?.relative ?? null,
     previewable: await previewable(absolute, info.size, info.mtimeMs, ext),
+    ...selectorOf(input),
   };
 }
 

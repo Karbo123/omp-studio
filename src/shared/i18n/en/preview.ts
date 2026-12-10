@@ -17,7 +17,7 @@ export const preview = {
   loading: "Reading…",
   copyPath: "Copy path",
   openInFileManager: "Show in file manager",
-  pathOpenStudio: "Open in Studio",
+  pathOpenStudio: "Open in OMP Studio",
   pathOpenSystem: "Open with the system default app",
   pathMenu: "Path actions",
   pathLinkTitle: "Click to copy · {mod}+click to open · {path}",

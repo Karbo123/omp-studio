@@ -342,6 +342,10 @@
 .md-line {
   display: inline;
 }
+.md-line[data-focus] {
+  background: var(--accent-soft);
+  box-shadow: inset 2px 0 0 var(--accent);
+}
 .md-diff-add {
   color: var(--diff-add-fg);
 }

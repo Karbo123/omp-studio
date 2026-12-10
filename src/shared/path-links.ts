@@ -2,7 +2,15 @@
 // exist. Detection stays deliberately conservative: a token needs a separator,
 // a drive/absolute/home prefix, or a file extension. Existence is checked by
 // the main process, so a false positive merely stays plain text.
-export interface PathCandidate {
+export interface PathSelector {
+  /** The exact selector suffix, including the leading `:` or `#L`. */
+  selector: string;
+  line?: number;
+  endLine?: number;
+  column?: number;
+}
+
+export interface PathCandidate extends Partial<PathSelector> {
   text: string;
   /** UTF-16 offsets into the source text. */
   start: number;
@@ -13,15 +21,44 @@ const MAX_CANDIDATE = 2048;
 /** Opening quote → matching closing quote. Curly quotes are common in Chinese prose. */
 const QUOTE_PAIRS: Readonly<Record<string, string>> = { '"': '"', "'": "'", "`": "`", "“": "”", "‘": "’" };
 const QUOTE_CHARS = "\"'`“”‘’";
-const LEADING = "([{<“‘";
+const LEADING = "([{<“‘（【";
 const TRAILING = ".,;:!?)]}。，；：！？）】”’";
 // Path candidates often come from tool arguments with a line/range selector:
 // :173, :173:5, :173-318, :173-318:raw, :4-12,17-24, #L10-L20.
 const LINE_SUFFIX = /(?::\d+(?:[-:,]\d+)*(?:-)?(?::raw)?|#L\d+(?:-L?\d+)?(?:-C\d+)?)$/;
 const UNQUOTED = /[^\s"'`“”‘’，。；：！？、,;!?()[\]{}<>]+/g;
 
-/** `C:/…` / `C:\…`, a POSIX/UNC path, `~/…`, or a path with a separator. */
+/** Parse a `:12`, `:12-14`, `:12:7`, `:4-12,17-24`, `#L10-L20` or `#L10-C5` selector. */
+export function parsePathSelector(suffix: string): PathSelector | null {
+  const selector = suffix.replace(/:raw$/i, "");
+  const hash = /^#L(\d+)(?:-L?(\d+))?(?:-C(\d+))?$/i.exec(selector);
+  if (hash !== null) {
+    const line = Number(hash[1]);
+    const endLine = hash[2] === undefined ? undefined : Number(hash[2]);
+    const column = hash[3] === undefined ? undefined : Number(hash[3]);
+    return {
+      selector: suffix,
+      line,
+      ...(endLine === undefined ? {} : { endLine }),
+      ...(column === undefined ? {} : { column }),
+    };
+  }
+  const colon = /^:(\d+)(?:-(\d+))?(?::(\d+))?/.exec(selector);
+  if (colon === null) return null;
+  const line = Number(colon[1]);
+  const endLine = colon[2] === undefined ? undefined : Number(colon[2]);
+  const column = colon[3] === undefined ? undefined : Number(colon[3]);
+  return {
+    selector: suffix,
+    line,
+    ...(endLine === undefined ? {} : { endLine }),
+    ...(column === undefined ? {} : { column }),
+  };
+}
+
+/** `~` alone is also a path: the user's home directory. */
 function isPathLike(value: string, allowSpaces = false): boolean {
+  if (value === "~") return true;
   if (value.length < 2 || value.length > MAX_CANDIDATE || value.includes("\0")) return false;
   if (!allowSpaces && /\s/.test(value)) return false;
   if (/^[a-z]:[\\/]/i.test(value)) return true;
@@ -61,16 +98,19 @@ function trim(
   start: number,
   end: number,
   allowSpaces = false,
-): { text: string; start: number; end: number } | null {
+): (PathCandidate & { text: string }) | null {
   while (start < end && (LEADING.includes(value[start] ?? "") || value[start] === "@")) start += 1;
   while (end > start && TRAILING.includes(value[end - 1] ?? "")) end -= 1;
   ({ start, end } = stripEmphasis(value, start, end));
-  let text = value.slice(start, end).replace(LINE_SUFFIX, "");
+  const raw = value.slice(start, end);
+  const selector = LINE_SUFFIX.exec(raw)?.[0] ?? "";
+  let text = raw.replace(LINE_SUFFIX, "");
   end = start + text.length;
   while (end > start && TRAILING.includes(value[end - 1] ?? "")) end -= 1;
   text = value.slice(start, end);
-  if (text.length < 2 || !isPathLike(text, allowSpaces)) return null;
-  return { text, start, end };
+  if (!isPathLike(text, allowSpaces)) return null;
+  const parsed = selector === "" ? null : parsePathSelector(selector);
+  return { text, start, end, ...(parsed === null ? {} : parsed) };
 }
 
 function overlaps(spans: readonly (readonly [number, number])[], start: number, end: number): boolean {

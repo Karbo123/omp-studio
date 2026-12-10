@@ -2,7 +2,9 @@
 // ```svg 和 ```mermaid 围栏闭合后画成图，头部多一个切回源码的按钮。
 // 任务对话区里（CodeQuoteCtx，spec 4.11）复制后面还有"引用到输入框"：围栏闭合后才出现；
 // html / svg / mermaid / markdown 再多一个"在侧栏预览"（CodePreviewCtx，code-preview.ts）。
-import { memo, useCallback, useEffect, useMemo, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import type { TaskId } from "../../../shared/ipc.ts";
+import { findPathCandidates } from "../../../shared/path-links.ts";
 import { useT } from "../i18n/use-t.ts";
 import { Code, PanelRight, Quote } from "../icons.tsx";
 import { CopyGlyph, useCopy } from "../ui/CopyGlyph.tsx";
@@ -13,6 +15,7 @@ import { useHighlighted } from "./highlight.ts";
 import { resolveLanguage } from "./highlight-languages.ts";
 import { tokenProps } from "./highlight-tokens.ts";
 import { useMermaid } from "./mermaid.ts";
+import { PathText } from "./PathText.tsx";
 import { figurePalette, prepareMermaidSvg, prepareSvg, svgDataUrl } from "./svg-figure.ts";
 
 function lineClass(line: string, isDiff: boolean): string {
@@ -31,9 +34,24 @@ interface CodeBlockProps {
    * 缺省时由头部的 <> 切换。
    */
   view?: "figure" | "source" | undefined;
+  /** 对话所属任务：给出时，代码块里的真实路径也能点击。 */
+  taskId?: TaskId | undefined;
+  /** 预览页从路径链接带过来的行号 / 范围；滚动并高亮这些行。 */
+  focusLine?: number | undefined;
+  focusEndLine?: number | undefined;
+  focusColumn?: number | undefined;
 }
 
-export const CodeBlock = memo(function CodeBlock({ code, lang, closed, view }: CodeBlockProps) {
+export const CodeBlock = memo(function CodeBlock({
+  code,
+  lang,
+  closed,
+  view,
+  taskId,
+  focusLine,
+  focusEndLine,
+  focusColumn,
+}: CodeBlockProps) {
   const t = useT();
   const { copied, copy } = useCopy();
   const quote = useQuoteCode();
@@ -60,6 +78,53 @@ export const CodeBlock = memo(function CodeBlock({ code, lang, closed, view }: C
   const tokens = useHighlighted(code, closed && !drawing ? lang : null);
   const lines = code.split("\n");
   const isDiff = resolveLanguage(lang) === "diff";
+  const focusFrom = focusLine ?? 0;
+  const focusTo = Math.max(focusFrom, focusEndLine ?? focusFrom);
+  const focusRef = useRef<HTMLSpanElement | null>(null);
+
+  useEffect(() => {
+    if (focusFrom <= 0 || drawing) return;
+    focusRef.current?.scrollIntoView({ block: "center" });
+  }, [focusFrom, focusTo, code, drawing]);
+
+  const lineContent = (line: string, index: number): ReactNode => {
+    if (taskId === undefined || drawing) {
+      return tokens?.[index]
+        ? tokens[index].map((token, i) => (
+            <span key={i} {...tokenProps(token)}>
+              {token.text}
+            </span>
+          ))
+        : line;
+    }
+    const candidates = findPathCandidates(line);
+    if (candidates.length === 0) {
+      return tokens?.[index]
+        ? tokens[index].map((token, i) => (
+            <span key={i} {...tokenProps(token)}>
+              {token.text}
+            </span>
+          ))
+        : line;
+    }
+    const parts: ReactNode[] = [];
+    let cursor = 0;
+    for (const [at, candidate] of candidates.entries()) {
+      if (candidate.start > cursor) parts.push(line.slice(cursor, candidate.start));
+      parts.push(
+        <PathText
+          key={`${index}:${at}`}
+          text={line.slice(candidate.start, candidate.end)}
+          taskId={taskId}
+          selector={candidate.selector}
+          code
+        />,
+      );
+      cursor = candidate.end;
+    }
+    if (cursor < line.length) parts.push(line.slice(cursor));
+    return parts;
+  };
 
   return (
     <div className="md-codeblock" data-anchor data-testid="codeblock" data-figure={drawing || undefined}>
@@ -125,18 +190,22 @@ export const CodeBlock = memo(function CodeBlock({ code, lang, closed, view }: C
           {failed && <p className="md-figure-note">{t("code.figureFailed")}</p>}
           <pre className="md-codebody">
             <code>
-              {lines.map((line, index) => (
-                <span key={index} className={lineClass(line, isDiff)}>
-                  {tokens?.[index]
-                    ? tokens[index].map((token, i) => (
-                        <span key={i} {...tokenProps(token)}>
-                          {token.text}
-                        </span>
-                      ))
-                    : line}
-                  {"\n"}
-                </span>
-              ))}
+              {lines.map((line, index) => {
+                const focused = focusFrom > 0 && index + 1 >= focusFrom && index + 1 <= focusTo;
+                return (
+                  <span
+                    key={index}
+                    ref={index + 1 === focusFrom ? focusRef : undefined}
+                    className={lineClass(line, isDiff)}
+                    data-line={index + 1}
+                    data-focus={focused || undefined}
+                    data-column={focused ? focusColumn : undefined}
+                  >
+                    {lineContent(line, index)}
+                    {"\n"}
+                  </span>
+                );
+              })}
             </code>
           </pre>
         </>

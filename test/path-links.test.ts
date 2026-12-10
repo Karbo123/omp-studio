@@ -56,11 +56,26 @@ describe("conversation path candidates", () => {
     expect([...suppressedPathPrefixes(candidates)]).toEqual([folder]);
   });
 
-  it("strips line/range selectors from inline-code paths", () => {
+  it("strips line/range selectors and keeps their line metadata", () => {
     const full = "../../dev-omp-studio-dynamic-workflows/omp-studio/test/workflow-model.test.ts";
-    expect(findWholePathCandidate(`${full}:173-318:raw`)).toMatchObject({ text: full, start: 0, end: full.length });
-    expect(findWholePathCandidate(`"${full}:173:5"`)).toMatchObject({ text: full });
+    expect(findWholePathCandidate(`${full}:173-318:raw`)).toMatchObject({
+      text: full,
+      start: 0,
+      end: full.length,
+      line: 173,
+      endLine: 318,
+    });
+    expect(findWholePathCandidate(`"${full}:40:7"`)).toMatchObject({ text: full, line: 40, column: 7 });
     expect(findPathCandidates(`\`${full}:173-318\``).map((item) => item.text)).toEqual([full]);
+    expect(findPathCandidates(`(${full}:12-14)`)[0]).toMatchObject({ text: full, line: 12, endLine: 14 });
+  });
+
+  it("supports full-width parentheses, bare home and fenced-code paths", () => {
+    expect(findPathCandidates("（C:/Users/Karbo/omp-studio/chats）").map((item) => item.text)).toEqual([
+      "C:/Users/Karbo/omp-studio/chats",
+    ]);
+    expect(findWholePathCandidate("~")).toMatchObject({ text: "~" });
+    expect(findPathCandidates("```\nC:/work/a.ts:12\n```").map((item) => item.text)).toEqual(["C:/work/a.ts"]);
   });
 });
 
@@ -72,6 +87,9 @@ describe("path-link resolution", () => {
     );
     expect(normalizePathInput("~/notes.md", { cwd: "C:\\work", home: "C:\\Users\\karbo", platform: "win32" })).toBe(
       "C:\\Users\\karbo\\notes.md",
+    );
+    expect(normalizePathInput("~", { cwd: "C:\\work", home: "C:\\Users\\karbo", platform: "win32" })).toBe(
+      "C:\\Users\\karbo",
     );
     expect(normalizePathInput("/mnt/c/Users/karbo/a.ts", { cwd: "C:\\work", platform: "win32" })).toBe(
       "C:\\Users\\karbo\\a.ts",
@@ -133,10 +151,10 @@ describe("path-link resolution", () => {
     await writeFile(join(cwd, "src", "a.ts"), "export const a = 1;\n", "utf8");
     await writeFile(join(cwd, "blob.bin"), Buffer.from([0, 1, 2]));
     try {
-      const [file, folder, binary, missing] = await resolvePathLinks(
+      const [file, folder, binary, missing, selected] = await resolvePathLinks(
         cwd,
         [cwd],
-        ["src/a.ts", "src", "blob.bin", "missing.ts"],
+        ["src/a.ts", "src", "blob.bin", "missing.ts", "src/a.ts:2-3"],
       );
       expect(file).toMatchObject({
         kind: "file",
@@ -147,6 +165,7 @@ describe("path-link resolution", () => {
       expect(folder).toMatchObject({ kind: "directory", root: 0, relative: "src", previewable: false });
       expect(binary).toMatchObject({ kind: "file", previewable: false });
       expect(missing?.kind).toBe("missing");
+      expect(selected).toMatchObject({ kind: "file", path: join(cwd, "src", "a.ts"), line: 2, endLine: 3 });
 
       const outsideFile = join(root, "outside.txt");
       await writeFile(outsideFile, "outside", "utf8");

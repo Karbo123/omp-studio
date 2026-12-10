@@ -2,7 +2,7 @@
 // OS default app. The Studio-owned context menu lives in the renderer; the
 // renderer never reads path contents through this module.
 import { stat } from "node:fs/promises";
-import { shell } from "electron";
+import { app, shell } from "electron";
 import type { HandlerGroup, ResolvedPathLink } from "../../shared/ipc.ts";
 import { getTaskPool } from "../tasks/runtime.ts";
 import { normalizePathInput, resolvePathLinks as resolveLinks } from "../files/path-links.ts";
@@ -25,7 +25,7 @@ function existingPath(value: unknown): string {
   return file;
 }
 
-export const pathLinkHandlers: HandlerGroup<"resolvePathLinks" | "openPathWithSystem"> = {
+export const pathLinkHandlers: HandlerGroup<"resolvePathLinks" | "openPathWithSystem" | "getPathIcon"> = {
   async resolvePathLinks(taskId, inputs) {
     const id = parseTaskId(taskId);
     const pool = await getTaskPool();
@@ -40,5 +40,13 @@ export const pathLinkHandlers: HandlerGroup<"resolvePathLinks" | "openPathWithSy
     if (info === null) throw new Error("path does not exist");
     const error = await shell.openPath(file);
     if (error !== "") throw new Error(error);
+  },
+
+  async getPathIcon(input) {
+    const file = existingPath(input);
+    const info = await stat(file).catch(() => null);
+    if (info === null) return null;
+    const icon = await app.getFileIcon(file, { size: "normal" }).catch(() => null);
+    return icon === null || icon.isEmpty() ? null : icon.toDataURL();
   },
 };

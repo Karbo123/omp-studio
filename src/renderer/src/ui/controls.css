@@ -892,6 +892,11 @@
   height: var(--icon-md);
   color: var(--text-2);
 }
+.ui-menu-appicon {
+  width: var(--icon-md);
+  height: var(--icon-md);
+  object-fit: contain;
+}
 .ui-menu-item:hover,
 .ui-menu-item[data-active],
 .ui-menu-item:focus-visible {
