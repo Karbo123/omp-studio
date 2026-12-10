@@ -418,10 +418,13 @@ button.usage-context:hover,
   font-family: var(--font-sans);
   font-size: var(--fs-base);
   line-height: var(--lh-base);
-  scrollbar-gutter: stable;
+  /* 内容决定高度；只有超过可用视口时才由这一个容器滚。 */
+  max-height: min(92vh, var(--fit-room, 92vh));
+  overflow-y: auto;
+  scrollbar-gutter: auto;
 }
 /* 上下文浮层：右边一栏是构成（模型用量在构成上方），点「查看内容」向左展开详情。
- * 两栏各自滚动，浮层高度仍由 .ui-popover 的 60vh / --fit-room 限制。 */
+ * 高度随内容自适应，两栏共用 .ui-popover 这一个滚动容器。 */
 .ctx-pop {
   display: flex;
   align-items: stretch;
@@ -432,31 +435,9 @@ button.usage-context:hover,
   flex: 1 1 360px;
   flex-direction: column;
   min-width: 0;
-  max-height: min(60vh, var(--fit-room, 60vh));
-  overflow-y: auto;
-  scrollbar-gutter: stable;
 }
 .ctx-pop-usage {
   border-bottom: 1px solid var(--border-subtle);
-}
-.ctx-detail-open {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-  width: 100%;
-  padding: var(--space-2);
-  font: inherit;
-  font-size: var(--fs-xs);
-  color: var(--text-2);
-  text-align: left;
-  cursor: pointer;
-  background: transparent;
-  border: 0;
-  border-bottom: 1px solid var(--border-subtle);
-}
-.ctx-detail-open:hover {
-  color: var(--text);
-  background: var(--bg-hover);
 }
 .ctx-detail {
   display: flex;
@@ -464,10 +445,7 @@ button.usage-context:hover,
   flex-direction: column;
   gap: var(--space-2);
   min-width: 0;
-  max-height: min(60vh, var(--fit-room, 60vh));
   padding: var(--space-2);
-  overflow-y: auto;
-  scrollbar-gutter: stable;
   border-right: 1px solid var(--border-subtle);
 }
 .ctx-detail-head {
@@ -560,10 +538,8 @@ button.usage-context:hover,
   color: var(--ctx-color);
 }
 .ctx-detail-entry pre {
-  max-height: 220px;
   padding: var(--space-2);
   margin: 0;
-  overflow: auto;
   font-family: var(--font-mono);
   font-size: var(--fs-xs);
   line-height: var(--lh-xs);
@@ -619,12 +595,44 @@ button.usage-context:hover,
   gap: var(--space-2);
   padding: var(--space-2);
 }
-.ctx-head,
-.mb-model-head {
+.ctx-head {
   display: flex;
   align-items: baseline;
   justify-content: space-between;
   gap: var(--space-3);
+}
+/* 查看内容按钮放在标题和横条左侧，与这两行垂直居中。 */
+.ctx-top {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+.ctx-top-action {
+  display: flex;
+  flex: none;
+  align-items: center;
+}
+.ctx-detail-trigger {
+  color: var(--text-2);
+  background: var(--bg-raised);
+  border: 1px solid var(--border);
+}
+.ctx-detail-trigger:hover {
+  color: var(--text);
+  background: var(--bg-hover);
+  border-color: var(--border-strong);
+}
+.ctx-detail-trigger[aria-expanded="true"] {
+  color: var(--text);
+  background: var(--bg-hover);
+  border-color: var(--border-strong);
+}
+.ctx-top-main {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: var(--space-2);
+  min-width: 0;
 }
 .ctx-num {
   font-size: var(--fs-xs);
@@ -771,6 +779,32 @@ button.usage-context:hover,
   gap: var(--space-1);
   padding-top: var(--space-2);
   border-top: 1px solid var(--border-subtle);
+}
+.mb-model-toggle {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  width: 100%;
+  padding: 0;
+  font: inherit;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+  background: transparent;
+  border: 0;
+  border-radius: var(--radius-sm);
+}
+.mb-model-toggle:hover,
+.mb-model-toggle[aria-expanded="true"] {
+  color: var(--text);
+  background: var(--bg-hover);
+}
+.mb-model-summary {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-2);
 }
 .mb-model-name {
   min-width: 0;

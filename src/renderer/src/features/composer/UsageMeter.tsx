@@ -4,6 +4,7 @@ import { useEffect, useState, type ReactNode } from "react";
 import type { ContextDetail, ModelOption, ProjectId, TaskState } from "../../../../shared/ipc.ts";
 import { useT } from "../../i18n/use-t.ts";
 import { ChevronLeft, ChevronRight } from "../../icons.tsx";
+import { IconButton } from "../../ui/controls.tsx";
 import { DraftContextBreakdown, prefetchCompaction, TaskContextBreakdown } from "./ContextBreakdown.tsx";
 import { ContextDetails } from "./ContextDetails.tsx";
 import { hasModelUsage, ModelBreakdown, useModelUsage } from "./ModelBreakdown.tsx";
@@ -46,7 +47,7 @@ function ContextButton({
 }: {
   context: NonNullable<TaskState["contextUsage"]>;
   task?: TaskState;
-  children: ReactNode;
+  children: (detailsAction: ReactNode) => ReactNode;
 }) {
   const t = useT();
   const [open, setOpen] = useState(false);
@@ -105,6 +106,20 @@ function ContextButton({
       if (!current) setDetailError(null);
       return !current;
     });
+  const detailsAction =
+    taskId === undefined ? null : (
+      <IconButton
+        size="sm"
+        className="ctx-detail-trigger"
+        label={detailsOpen ? t("composer.context.detailsClose") : t("composer.context.detailsOpen")}
+        tip={detailsOpen ? t("composer.context.detailsClose") : t("composer.context.detailsOpen")}
+        expanded={detailsOpen}
+        testId="context-details-toggle"
+        onClick={toggleDetails}
+      >
+        {detailsOpen ? <ChevronRight size={14} /> : <ChevronLeft size={14} />}
+      </IconButton>
+    );
   return (
     <div className="ui-popover-anchor usage-context-anchor">
       <button
@@ -146,19 +161,7 @@ function ContextButton({
                 <ModelBreakdown task={task} load={usage} />
               </div>
             )}
-            {taskId !== undefined && (
-              <button
-                type="button"
-                className="ctx-detail-open"
-                data-testid="context-details-toggle"
-                aria-expanded={detailsOpen}
-                onClick={toggleDetails}
-              >
-                {detailsOpen ? <ChevronRight size={14} /> : <ChevronLeft size={14} />}
-                <span>{detailsOpen ? t("composer.context.detailsClose") : t("composer.context.detailsOpen")}</span>
-              </button>
-            )}
-            {children}
+            {children(detailsAction)}
           </div>
         </div>
       </Popover>
@@ -184,7 +187,15 @@ export function ContextMeter({ task }: { task: TaskState }) {
   if (context === null) return <ContextPlaceholder />;
   return (
     <ContextButton context={context} task={task}>
-      <TaskContextBreakdown key={task.id} taskId={task.id} context={context} task={task} />
+      {(detailsAction) => (
+        <TaskContextBreakdown
+          key={task.id}
+          taskId={task.id}
+          context={context}
+          task={task}
+          detailsAction={detailsAction}
+        />
+      )}
     </ContextButton>
   );
 }
@@ -196,7 +207,7 @@ export function DraftContextMeter({ model, projectId }: { model: ModelOption | n
   if (window === null || window <= 0) return <ContextPlaceholder />;
   return (
     <ContextButton context={{ tokens: 0, contextWindow: window, percent: 0 }}>
-      <DraftContextBreakdown window={window} modelKey={model?.key ?? null} projectId={projectId} />
+      {() => <DraftContextBreakdown window={window} modelKey={model?.key ?? null} projectId={projectId} />}
     </ContextButton>
   );
 }

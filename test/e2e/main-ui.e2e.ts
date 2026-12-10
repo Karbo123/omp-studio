@@ -507,13 +507,47 @@ test("空状态、对话里的用量", async () => {
     await page.getByTestId("context-meter").click();
     await expect(page.getByTestId("session-usage")).toBeVisible();
     await expect(page.getByTestId("model-usage")).toHaveCount(3);
+    await expect(page.getByTestId("model-usage-toggle")).toHaveCount(3);
+    // 模型默认只显示摘要行，明细全部收起；同时最多展开一个（互斥手风琴）。
+    await expect(page.getByTestId("model-usage-cache-hit")).toHaveCount(0);
+    await page.getByTestId("model-usage-toggle").nth(0).click();
+    await expect(page.getByTestId("model-usage").nth(0)).toHaveAttribute("data-expanded", "true");
+    await expect(page.getByTestId("model-usage-cache-hit")).toHaveText(["33%"]);
+    await page.getByTestId("model-usage-toggle").nth(1).click();
+    await expect(page.getByTestId("model-usage").nth(0)).not.toHaveAttribute("data-expanded");
+    await expect(page.getByTestId("model-usage").nth(1)).toHaveAttribute("data-expanded", "true");
+    await expect(page.getByTestId("model-usage-cache-hit")).toHaveText(["33%"]);
+    await page.getByTestId("model-usage-toggle").nth(1).click();
+    await expect(page.getByTestId("model-usage-cache-hit")).toHaveCount(0);
     const usageBox = await page.getByTestId("session-usage").boundingBox();
     const breakdownBox = await breakdown.boundingBox();
     if (usageBox === null || breakdownBox === null) throw new Error("context usage boxes missing");
     expect(usageBox.y + usageBox.height).toBeLessThanOrEqual(breakdownBox.y + 1);
-    // 每个模型一格缓存命中率：缓存读取 ÷ (输入 + 缓存读取 + 缓存写入) = (T/4) ÷ (T/2 + T/4) = 33%。
-    await expect(page.getByTestId("model-usage-cache-hit")).toHaveText(["33%", "33%", "33%"]);
-    await expect(page.getByTestId("model-usage").first()).toContainText(/缓存命中率|Cache hit rate/);
+    // 查看内容按钮在标题和横条左侧，不再单独占一行。
+    const detailsToggleBox = await page.getByTestId("context-details-toggle").boundingBox();
+    const headBox = await breakdown.locator(".ctx-head").boundingBox();
+    if (detailsToggleBox === null || headBox === null) throw new Error("context details button boxes missing");
+    expect(detailsToggleBox.x).toBeLessThan(headBox.x);
+    // 内侧区域不再自己滚动：正常内容只有浮层本身按需滚动。
+    const innerScroll = await page.evaluate(() => {
+      const doc = document as unknown as { querySelectorAll(selector: string): HTMLElement[] };
+      return Array.from(
+        doc.querySelectorAll(
+          ".usage-context-anchor .ui-popover .ctx-pop-main, .usage-context-anchor .ui-popover .ctx-detail",
+        ),
+      ).map((element) => {
+        const box = element as unknown as { scrollHeight: number; clientHeight: number };
+        const style = getComputedStyle(element) as unknown as { overflowY: string };
+        return {
+          overflowY: style.overflowY,
+          scrollHeight: box.scrollHeight,
+          clientHeight: box.clientHeight,
+        };
+      });
+    });
+    expect(innerScroll.every((box) => box.overflowY === "visible" || box.scrollHeight <= box.clientHeight + 1)).toBe(
+      true,
+    );
     expect(breakdownBox.width).toBe(single.width);
     await page.keyboard.press("Escape");
     await expect(breakdown).toHaveCount(0);

@@ -5,6 +5,7 @@
 import { useEffect, useState } from "react";
 import type { ModelKey, SessionModelUsage, TaskState } from "../../../../shared/ipc.ts";
 import { useT } from "../../i18n/use-t.ts";
+import { ChevronDown, ChevronRight } from "../../icons.tsx";
 import { describeError } from "../../ui/errors.ts";
 import { deriveComposerFacts, sameComposerFacts } from "../../../../shared/tsp/composer-facts.ts";
 import { useTspDerived } from "../tsp/tsp-store.ts";
@@ -86,6 +87,9 @@ export function useSpeed(task: TaskState): Speed | null {
 
 export function ModelBreakdown({ task, load }: { task: TaskState; load: ModelUsageLoad }) {
   const t = useT();
+  // 互斥手风琴：同一时刻最多展开一个模型的明细；切任务时收起。
+  const [expandedKey, setExpandedKey] = useState<string | null>(null);
+  useEffect(() => setExpandedKey(null), [task.id]);
   const nameOf = (provider: string, modelId: string) =>
     task.model?.key.provider === provider && task.model.key.modelId === modelId ? task.model.name : modelId;
   return (
@@ -102,40 +106,53 @@ export function ModelBreakdown({ task, load }: { task: TaskState; load: ModelUsa
       {load.kind === "ready" &&
         load.data.models.map((row) => {
           const hitRate = cacheHitRate(row);
+          const key = `${row.provider}/${row.modelId}`;
+          const open = expandedKey === key;
           return (
-            <section key={`${row.provider}/${row.modelId}`} className="mb-model" data-testid="model-usage">
-              <div className="mb-model-head">
-                <span className="mb-model-name" title={`${row.provider}/${row.modelId}`}>
+            <section key={key} className="mb-model" data-testid="model-usage" data-expanded={open || undefined}>
+              <button
+                type="button"
+                className="mb-model-toggle"
+                aria-expanded={open}
+                data-testid="model-usage-toggle"
+                onClick={() => setExpandedKey((current) => (current === key ? null : key))}
+              >
+                <span className="mb-model-name" title={key}>
                   {nameOf(row.provider, row.modelId)}
                 </span>
-                <span className="ctx-num">{row.cost > 0 ? formatMoney(row.cost) : null}</span>
-              </div>
-              <dl className="mb-grid">
-                <div>
-                  <dt>{t("composer.usage.input")}</dt>
-                  <dd className="ctx-num">{formatCount(row.input)}</dd>
-                </div>
-                <div>
-                  <dt>{t("composer.usage.output")}</dt>
-                  <dd className="ctx-num">{formatCount(row.output)}</dd>
-                </div>
-                <div>
-                  <dt>{t("composer.usage.cache")}</dt>
-                  <dd className="ctx-num">{formatCount(row.cacheRead)}</dd>
-                </div>
-                <div>
-                  <dt>{t("composer.usage.cacheWrite")}</dt>
-                  <dd className="ctx-num">{formatCount(row.cacheWrite)}</dd>
-                </div>
-                {hitRate !== null && (
+                <span className="mb-model-summary">
+                  <span className="ctx-num">{row.cost > 0 ? formatMoney(row.cost) : null}</span>
+                  {open ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
+                </span>
+              </button>
+              {open && (
+                <dl className="mb-grid">
                   <div>
-                    <dt>{t("composer.usage.cacheHit")}</dt>
-                    <dd className="ctx-num" data-testid="model-usage-cache-hit">
-                      {formatPercent(hitRate * 100)}%
-                    </dd>
+                    <dt>{t("composer.usage.input")}</dt>
+                    <dd className="ctx-num">{formatCount(row.input)}</dd>
                   </div>
-                )}
-              </dl>
+                  <div>
+                    <dt>{t("composer.usage.output")}</dt>
+                    <dd className="ctx-num">{formatCount(row.output)}</dd>
+                  </div>
+                  <div>
+                    <dt>{t("composer.usage.cache")}</dt>
+                    <dd className="ctx-num">{formatCount(row.cacheRead)}</dd>
+                  </div>
+                  <div>
+                    <dt>{t("composer.usage.cacheWrite")}</dt>
+                    <dd className="ctx-num">{formatCount(row.cacheWrite)}</dd>
+                  </div>
+                  {hitRate !== null && (
+                    <div>
+                      <dt>{t("composer.usage.cacheHit")}</dt>
+                      <dd className="ctx-num" data-testid="model-usage-cache-hit">
+                        {formatPercent(hitRate * 100)}%
+                      </dd>
+                    </div>
+                  )}
+                </dl>
+              )}
             </section>
           );
         })}

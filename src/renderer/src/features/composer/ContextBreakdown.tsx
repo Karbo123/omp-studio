@@ -104,50 +104,57 @@ interface BreakdownProps {
   note?: string;
   /** 构成下面的一栏（任务里是压缩）。 */
   footer?: ReactNode;
+  /** 「查看内容」按钮：放在标题和横条左侧，由外层控制展开状态。 */
+  detailsAction?: ReactNode;
 }
 
-function Breakdown({ used, window, percent, rows, note, footer }: BreakdownProps) {
+function Breakdown({ used, window, percent, rows, note, footer, detailsAction }: BreakdownProps) {
   const t = useT();
   const share = (tokens: number) => (window > 0 ? (tokens / window) * 100 : 0);
   return (
     <div className="ctx" data-testid="context-breakdown">
-      <div className="ctx-head">
-        <strong>{t("composer.context.title")}</strong>
-        <span className="ctx-num">
-          {formatCount(used)} / {formatCount(window)} · {formatPercent(percent)}%
-        </span>
-      </div>
-      {rows === null ? (
-        <p className="ctx-note" data-testid="context-note">
-          {note}
-        </p>
-      ) : (
-        <>
-          <div className="ctx-bar" aria-hidden="true">
-            {rows.map((row) =>
-              row.tokens > 0 ? (
-                <span
-                  key={row.key}
-                  className="ctx-seg"
-                  data-part={row.key}
-                  style={{ flexBasis: `${share(row.tokens)}%` }}
-                />
-              ) : null,
-            )}
+      <div className="ctx-top">
+        {detailsAction != null && <div className="ctx-top-action">{detailsAction}</div>}
+        <div className="ctx-top-main">
+          <div className="ctx-head">
+            <strong>{t("composer.context.title")}</strong>
+            <span className="ctx-num">
+              {formatCount(used)} / {formatCount(window)} · {formatPercent(percent)}%
+            </span>
           </div>
-          <dl className="ctx-rows">
-            {rows.map((row) => (
-              <div key={row.key} className="ctx-row" data-testid="context-row" data-part={row.key}>
-                <dt>
-                  <span className="ctx-swatch" data-part={row.key} aria-hidden="true" />
-                  {contextPartLabel(t, row)}
-                </dt>
-                <dd className="ctx-num">{formatCount(row.tokens)}</dd>
-                <dd className="ctx-num ctx-share">{formatPercent(share(row.tokens))}%</dd>
-              </div>
-            ))}
-          </dl>
-        </>
+          {rows === null ? (
+            <p className="ctx-note" data-testid="context-note">
+              {note}
+            </p>
+          ) : (
+            <div className="ctx-bar" aria-hidden="true">
+              {rows.map((row) =>
+                row.tokens > 0 ? (
+                  <span
+                    key={row.key}
+                    className="ctx-seg"
+                    data-part={row.key}
+                    style={{ flexBasis: `${share(row.tokens)}%` }}
+                  />
+                ) : null,
+              )}
+            </div>
+          )}
+        </div>
+      </div>
+      {rows !== null && (
+        <dl className="ctx-rows">
+          {rows.map((row) => (
+            <div key={row.key} className="ctx-row" data-testid="context-row" data-part={row.key}>
+              <dt>
+                <span className="ctx-swatch" data-part={row.key} aria-hidden="true" />
+                {contextPartLabel(t, row)}
+              </dt>
+              <dd className="ctx-num">{formatCount(row.tokens)}</dd>
+              <dd className="ctx-num ctx-share">{formatPercent(share(row.tokens))}%</dd>
+            </div>
+          ))}
+        </dl>
       )}
       {footer}
     </div>
@@ -163,11 +170,13 @@ export function TaskContextBreakdown({
   taskId,
   context,
   task,
+  detailsAction,
 }: {
   taskId: TaskId;
   context: ContextUsage;
   /** 压缩一栏（ContextCompact）要读的任务状态。 */
   task: TaskState;
+  detailsAction?: ReactNode;
 }) {
   const t = useT();
   const [report, setReport] = useState(() => reports.get(taskId) ?? null);
@@ -210,6 +219,7 @@ export function TaskContextBreakdown({
         rows={null}
         note={t(reading ? "composer.context.reading" : "composer.context.unavailable")}
         footer={footer}
+        detailsAction={detailsAction}
       />
     );
   const total = report.window ?? context.contextWindow;
@@ -220,6 +230,7 @@ export function TaskContextBreakdown({
       percent={total > 0 ? (report.used / total) * 100 : 0}
       rows={groupContextRows(report.rows)}
       footer={footer}
+      detailsAction={detailsAction}
     />
   );
 }
