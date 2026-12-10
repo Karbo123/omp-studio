@@ -86,6 +86,15 @@ export interface ProjectChatGraphCurveTick {
   u: number;
 }
 
+/** 曲线按轮次边界切出的绘制段；`active` 单独决定实线/虚线。 */
+export interface ProjectChatGraphCurveSegment {
+  path: string;
+  active: boolean;
+  /** 这一段从哪个轮次开始（用于调试/不变量检查；起止段可能为 null）。 */
+  fromNodeKey: string | null;
+  toNodeKey: string | null;
+}
+
 export interface ProjectChatGraphCurve {
   /** 曲线起点节点 key（也是曲线 id）。 */
   id: string;
@@ -99,7 +108,7 @@ export interface ProjectChatGraphCurve {
   /** 子曲线吸附在父曲线的哪个轮次上。 */
   anchorNodeKey: string | null;
   crossSession: boolean;
-  /** 曲线上的消息都在当前生效的会话路径上：实线；否则是已切走的历史分支：虚线。 */
+  /** 曲线上是否至少有一段在当前生效路径上；逐段的实线/虚线看 `segments[].active`。 */
   active: boolean;
   /** 会话颜色索引：同一个 session 的所有曲线共用，不同 session 分开。 */
   colorIndex: number;
@@ -130,6 +139,8 @@ export interface ProjectChatGraphCurve {
   /** 估算标题宽度，用来把 fitView 的边界算进去。 */
   titleWidth: number;
   ticks: ProjectChatGraphCurveTick[];
+  /** 按轮次边界拆开的实线 / 虚线绘制段。 */
+  segments: ProjectChatGraphCurveSegment[];
 }
 
 export interface ProjectChatGraphLayoutNode {
@@ -293,6 +304,50 @@ export function projectGraphPointAtLength(curve: ProjectChatGraphSampledPath, s:
   };
 }
 
+/** 从起点到水平段 x 的路径：保留斜线和圆弧，剩下的水平部分截到 x。 */
+function projectGraphCurvePrefixPath(curve: ProjectChatGraphCurve, endX: number): string {
+  if (curve.arcRadius <= 0.01) {
+    return `M ${curve.p0.x} ${curve.p0.y} L ${curve.tangentX} ${curve.p1.y} L ${endX} ${curve.p1.y}`;
+  }
+  const sweep = curve.p0.y < curve.p1.y ? 0 : 1;
+  return `M ${curve.p0.x} ${curve.p0.y} L ${curve.arcStart.x} ${curve.arcStart.y} A ${curve.arcRadius} ${curve.arcRadius} 0 0 ${sweep} ${curve.tangentX} ${curve.p1.y} L ${endX} ${curve.p1.y}`;
+}
+
+/** 按轮次边界切段：前缀段、轮次之间的水平段、末轮后的尾段。 */
+function buildCurveSegments(
+  curve: ProjectChatGraphCurve,
+  ticks: readonly ProjectChatGraphCurveTick[],
+  activeNodes: ReadonlySet<string>,
+): ProjectChatGraphCurveSegment[] {
+  if (ticks.length === 0) return [];
+  const segments: ProjectChatGraphCurveSegment[] = [];
+  const first = ticks[0] as ProjectChatGraphCurveTick;
+  const last = ticks[ticks.length - 1] as ProjectChatGraphCurveTick;
+  segments.push({
+    path: projectGraphCurvePrefixPath(curve, first.point.x),
+    active: activeNodes.has(first.nodeKey),
+    fromNodeKey: null,
+    toNodeKey: first.nodeKey,
+  });
+  for (let index = 1; index < ticks.length; index += 1) {
+    const before = ticks[index - 1] as ProjectChatGraphCurveTick;
+    const after = ticks[index] as ProjectChatGraphCurveTick;
+    segments.push({
+      path: `M ${before.point.x} ${curve.p1.y} L ${after.point.x} ${curve.p1.y}`,
+      active: activeNodes.has(before.nodeKey) && activeNodes.has(after.nodeKey),
+      fromNodeKey: before.nodeKey,
+      toNodeKey: after.nodeKey,
+    });
+  }
+  segments.push({
+    path: `M ${last.point.x} ${curve.p1.y} L ${curve.p1.x} ${curve.p1.y}`,
+    active: activeNodes.has(last.nodeKey),
+    fromNodeKey: last.nodeKey,
+    toNodeKey: null,
+  });
+  return segments;
+}
+
 /** SVG path：60° 斜线 → 圆形倒角 → 水平尾段；根曲线没有阶跃。 */
 export function projectGraphCurvePath(curve: ProjectChatGraphCurve): string {
   if (curve.arcRadius <= 0.01) {
@@ -344,6 +399,19 @@ export function layoutProjectChatGraph(
     if (node.crossSessionFrom === null) continue;
     const parentSessionId = sessionById.get(node.sessionId)?.parentId ?? null;
     if (parentSessionId !== null) addChild(`${parentSessionId}:${node.crossSessionFrom}`, node.nodeKey);
+  }
+
+  // 活跃链路取所有 session 当前叶子路径的并集，并做祖先闭包：
+  // 只要某个节点在任意活跃链路上，它通往根的所有前缀都必须是实线。
+  const activeNodes = new Set<string>();
+  for (const node of items) if (node.onCurrentBranch) activeNodes.add(node.nodeKey);
+  for (const node of items) {
+    if (!activeNodes.has(node.nodeKey)) continue;
+    let parent = parentOf.get(node.nodeKey);
+    while (parent !== undefined && !activeNodes.has(parent)) {
+      activeNodes.add(parent);
+      parent = parentOf.get(parent);
+    }
   }
 
   // 收起：分叉点的全部子孙不画；记下每个分叉点藏了几个（只数它自己藏出来的节点）。
@@ -528,7 +596,7 @@ export function layoutProjectChatGraph(
       sessionId: first.sessionId,
       lane: first.lane,
       colorIndex: colorBySession.get(first.sessionId) ?? 0,
-      active: nodeKeys.every((key) => drawn.get(key)?.onCurrentBranch === true),
+      active: nodeKeys.some((key) => activeNodes.has(key)),
       startNodeKey: startKey,
       nodeKeys,
       parentCurveId: parentCurve?.id ?? null,
@@ -550,7 +618,9 @@ export function layoutProjectChatGraph(
       titleHidden: false,
       titleWidth,
       ticks,
+      segments: [],
     };
+    curve.segments = buildCurveSegments(curve, ticks, activeNodes);
     for (const [index, tick] of ticks.entries()) {
       const node = drawn.get(tick.nodeKey);
       if (node === undefined) continue;

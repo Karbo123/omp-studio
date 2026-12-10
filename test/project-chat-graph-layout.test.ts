@@ -213,6 +213,8 @@ describe("layoutProjectChatGraph", () => {
     // 跨会话 fork 的两个 session 都是激活路径：实线、不同颜色。
     expect(root.active).toBe(true);
     expect(child.active).toBe(true);
+    expect(root.segments.every((segment) => segment.active)).toBe(true);
+    expect(child.segments.every((segment) => segment.active)).toBe(true);
     expect(root.colorIndex).not.toBe(child.colorIndex);
     // 节点坐标就是曲线上的刻度中心。
     for (const node of layout.nodes) {
@@ -261,7 +263,43 @@ describe("layoutProjectChatGraph", () => {
     const inactive = layout.curves.find((curve) => curve.nodeKeys.includes("s1:u4"))!;
     expect(current.active).toBe(true);
     expect(inactive.active).toBe(false);
+    expect(current.segments.every((segment) => segment.active)).toBe(true);
+    expect(inactive.segments.every((segment) => !segment.active)).toBe(true);
     expect(inactive.colorIndex).toBe(current.colorIndex);
+  });
+
+  it("活跃前缀 + 死胡同后缀按轮次拆段：实线前缀不能因为后继未激活而变成虚线", async () => {
+    const view = await graph();
+    const mixed = view.nodes.map((node) =>
+      node.nodeKey === "s1:u3" ? { ...node, onCurrentBranch: false, current: false } : node,
+    );
+    const layout = layoutProjectChatGraph({ ...view, nodes: mixed, currentSessionId: "s1" });
+    const root = layout.curves.find((curve) => curve.id === "s1:u1")!;
+    expect(root.active).toBe(true);
+    expect(root.segments.map((segment) => segment.active)).toEqual([true, true, false, false]);
+    // 拓扑不变量：遍历所有曲线，都不允许出现“虚线段 → 实线段”。
+    for (const curve of layout.curves) {
+      let sawInactive = false;
+      for (const segment of curve.segments) {
+        if (!segment.active) sawInactive = true;
+        else expect(sawInactive).toBe(false);
+      }
+    }
+  });
+
+  it("跨会话 fork 的共享前缀也按活跃并集保持实线", async () => {
+    const view = await graph();
+    // 父会话当前只回到 u2，子会话（fork）继续到自己的活跃叶子：u1 → u2 是共享前缀。
+    const parentBehind = view.nodes.map((node) =>
+      node.sessionId === "s1" && (node.nodeKey === "s1:u2" || node.nodeKey === "s1:u3")
+        ? { ...node, onCurrentBranch: false, current: false }
+        : node,
+    );
+    const layout = layoutProjectChatGraph({ ...view, nodes: parentBehind, currentSessionId: "s1" });
+    const root = layout.curves.find((curve) => curve.id === "s1:u1")!;
+    const child = layout.curves.find((curve) => curve.id === "s2:u1")!;
+    expect(root.segments.map((segment) => segment.active)).toEqual([true, true, false, false]);
+    expect(child.segments.every((segment) => segment.active)).toBe(true);
   });
 
   it("收起分叉点：子曲线一起隐藏，父曲线收在锚点；节点记 +N", async () => {

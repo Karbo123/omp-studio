@@ -265,8 +265,24 @@ for (const viewport of [
       await expect(rootCurve).toHaveAttribute("data-active", "true");
       await expect(oldBranch).not.toHaveAttribute("data-active");
       expect(await rootCurve.getAttribute("data-color-index")).toBe(await oldBranch.getAttribute("data-color-index"));
-      await expect(rootCurve.locator("path.chat-graph-curve")).not.toHaveAttribute("stroke-dasharray");
-      await expect(oldBranch.locator("path.chat-graph-curve")).toHaveAttribute("stroke-dasharray", /.+/);
+      const rootDashes = await rootCurve
+        .getByTestId("chat-graph-segment")
+        .evaluateAll((paths) =>
+          paths.map((path) =>
+            (path as unknown as { getAttribute(name: string): string | null }).getAttribute("stroke-dasharray"),
+          ),
+        );
+      const oldDashes = await oldBranch
+        .getByTestId("chat-graph-segment")
+        .evaluateAll((paths) =>
+          paths.map((path) =>
+            (path as unknown as { getAttribute(name: string): string | null }).getAttribute("stroke-dasharray"),
+          ),
+        );
+      expect(rootDashes.length).toBeGreaterThan(0);
+      expect(rootDashes.every((dash) => dash === null)).toBe(true);
+      expect(oldDashes.length).toBeGreaterThan(0);
+      expect(oldDashes.every((dash) => dash !== null)).toBe(true);
       // 端点常态可见，并覆盖更大的透明拖拽热区。
       const handles = rootCurve.getByTestId("chat-graph-handle");
       const handleHits = rootCurve.getByTestId("chat-graph-handle-hit");
@@ -373,7 +389,15 @@ for (const viewport of [
       await expect(forkedCurve).toHaveCount(1);
       // fork 出的新 session 也是激活路径：实线，颜色与 s1 不同。
       await expect(forkedCurve).toHaveAttribute("data-active", "true");
-      await expect(forkedCurve.locator("path.chat-graph-curve")).not.toHaveAttribute("stroke-dasharray");
+      const forkedDashes = await forkedCurve
+        .getByTestId("chat-graph-segment")
+        .evaluateAll((paths) =>
+          paths.map((path) =>
+            (path as unknown as { getAttribute(name: string): string | null }).getAttribute("stroke-dasharray"),
+          ),
+        );
+      expect(forkedDashes.length).toBeGreaterThan(0);
+      expect(forkedDashes.every((dash) => dash === null)).toBe(true);
       expect(await forkedCurve.getAttribute("data-color-index")).not.toBe(
         await rootCurve.getAttribute("data-color-index"),
       );

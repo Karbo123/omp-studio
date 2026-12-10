@@ -544,28 +544,38 @@ export function ChatGraphCanvas(props: ChatGraphCanvasProps) {
                     selectCurve(curve.id);
                   }}
                 />
-                {isSelected && (
+                {isSelected &&
+                  curve.segments.map((segment, index) => (
+                    <path
+                      key={`glow-${index}`}
+                      d={segment.path}
+                      fill="none"
+                      stroke={sessionColor(curve.colorIndex)}
+                      strokeWidth={9 / viewport.zoom}
+                      strokeLinecap="round"
+                      strokeDasharray={segment.active ? undefined : `${6 / viewport.zoom} ${5 / viewport.zoom}`}
+                      opacity={0.16}
+                      pointerEvents="none"
+                    />
+                  ))}
+                {curve.segments.map((segment, index) => (
                   <path
-                    d={path}
+                    key={`segment-${index}`}
+                    d={segment.path}
                     fill="none"
                     stroke={sessionColor(curve.colorIndex)}
-                    strokeWidth={9 / viewport.zoom}
+                    strokeWidth={(isSelected ? 3.5 : 2) / viewport.zoom}
                     strokeLinecap="round"
-                    opacity={0.16}
+                    strokeDasharray={segment.active ? undefined : `${6 / viewport.zoom} ${5 / viewport.zoom}`}
+                    opacity={opacity}
                     pointerEvents="none"
+                    className="chat-graph-curve"
+                    data-testid="chat-graph-segment"
+                    data-active={segment.active || undefined}
+                    data-from={segment.fromNodeKey ?? undefined}
+                    data-to={segment.toNodeKey ?? undefined}
                   />
-                )}
-                <path
-                  d={path}
-                  fill="none"
-                  stroke={sessionColor(curve.colorIndex)}
-                  strokeWidth={(isSelected ? 3.5 : 2) / viewport.zoom}
-                  strokeLinecap="round"
-                  strokeDasharray={curve.active ? undefined : `${6 / viewport.zoom} ${5 / viewport.zoom}`}
-                  opacity={opacity}
-                  pointerEvents="none"
-                  className="chat-graph-curve"
-                />
+                ))}
                 {(() => {
                   if (curve.titleHidden) return null;
                   const screenFontSize = titleScreenFontSize(viewport.zoom);
