@@ -342,6 +342,16 @@ describe("layoutProjectChatGraph", () => {
     expect(layout.total).toBe(12);
   });
 
+  it("会话没有任何 onCurrentBranch 节点时，退到最后一条路径，不把整条会话误画成虚线", async () => {
+    const view = await userGraph();
+    const layout = layoutProjectChatGraph({
+      ...view,
+      nodes: view.nodes.map((node) => ({ ...node, onCurrentBranch: false, current: false })),
+      currentSessionId: "s1",
+    });
+    expect(layout.curves.every((curve) => curve.segments.every((segment) => segment.active))).toBe(true);
+  });
+
   it("同会话分叉另起一条子曲线，父曲线沿当前分支继续；兄弟曲线不会挤在同一 lane", async () => {
     const view = await userGraph();
     const branch = { ...view.nodes[2]!, nodeKey: "s1:u4", entryId: "u4", parentEntryId: "u2", current: false };

@@ -1,6 +1,6 @@
 // TSP 任务的会话树：只读 omp 的会话文件（jsonl，每行一个条目，`id` / `parentId` 串成树；见 omp 的 session.md），不写它。
-// 叶子（当前位置）= 文件里最后一个条目：omp 往文件里追加的每个条目都挂在当时的叶子下面，重新打开会话时叶子也是最后一个条目
-// （实测 omp 18.12.5：/tree 里 `current` 就是文件的最后一个条目）。
+// 叶子（当前位置）= 文件里最后一个消息 / compaction / 标签 / 分支摘要；model_change、session_exit 等元数据可能追加在消息之后，
+// 不能拿它们当叶子。omp 往文件里追加的每个消息都挂在当时的叶子下面（实测 omp 18.12.5）。
 // 例外：`/tree` 在进程内移动叶子，移动本身不写文件，下一个新条目出现之前文件看不出来；`LeafOverride` 就是给这段空档用的
 // （studio 自己发起的回溯会记下来，见 TspRunner.rewindTo）。
 import type { SessionTreeNode } from "../../shared/ipc.ts";
@@ -103,12 +103,20 @@ function linkEntries(entries: readonly SessionEntry[]): LinkedNode[] {
   return roots;
 }
 
-/** 文件的叶子：最后一个条目（有 `override` 且文件还没往下长时用它）。没有条目为 null。 */
+/**
+ * 文件的叶子：最后一个消息 / compaction / 标签 / 分支摘要（有 `override` 且文件还没往下长时用它）。
+ * model_change、session_exit 等元数据可能追加在消息之后且没有消息父链；直接拿文件最后一条会让整条会话树都变成“不在当前分支”。
+ */
 export function fileLeafId(entries: readonly SessionEntry[], override?: LeafOverride | null): string | null {
   const last = entries[entries.length - 1];
   if (last === undefined) return null;
   if (override && override.afterEntryId === last.id) return override.leafId;
-  return last.id;
+  for (let index = entries.length - 1; index >= 0; index -= 1) {
+    const entry = entries[index] as SessionEntry;
+    const type = entry.raw["type"];
+    if (type === "message" || type === "compaction" || type === "label" || type === "branch_summary") return entry.id;
+  }
+  return null;
 }
 
 /** 条目 → 会话树面板的节点（先序展开的用户消息）。 */

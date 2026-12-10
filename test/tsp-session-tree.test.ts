@@ -182,10 +182,21 @@ describe("buildTreeFromSessionText", () => {
     ]);
   });
 
-  it("叶子是文件最后一个条目（和 omp /tree 里的 current 一致）", () => {
-    expect(fileLeafId(parseSessionEntries(linear))).toBe("d28e91a6");
+  it("叶子是文件最后一个可显示条目（和 omp /tree 里的 current 一致）", () => {
+    expect(fileLeafId(parseSessionEntries(linear))).toBe("b05cb500");
     expect(fileLeafId(parseSessionEntries(branched))).toBe("a395f03a");
     expect(fileLeafId([])).toBeNull();
+  });
+
+  it("末尾是 model_change 等无消息父链的元数据时，叶子回到最后一条消息，整条会话不会误判为不在当前分支", () => {
+    const withMetadata = `${linear.trimEnd()}\n${JSON.stringify({
+      type: "model_change",
+      id: "metadata-last",
+      parentId: null,
+      timestamp: "2026-01-01T00:00:00.000Z",
+    })}`;
+    expect(fileLeafId(parseSessionEntries(withMetadata))).toBe("b05cb500");
+    expect(buildTreeFromSessionText(withMetadata).every((node) => node.onCurrentBranch)).toBe(true);
   });
 
   it("回溯空档：文件还没往下长时叶子按 override（回到 BETA 之前 = a6b4e493），文件长了就不再生效", () => {

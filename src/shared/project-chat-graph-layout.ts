@@ -459,6 +459,24 @@ export function layoutProjectChatGraph(
       parent = parentOf.get(parent);
     }
   }
+  // 会话文件末尾可能是 model_change / session_exit 等元数据；旧版本或解析不到叶子时，整条会话会没有 active 节点。
+  // 图里的会话都是未归档、仍可打开的会话，这时退到最后一个节点所在的路径，避免整条曲线被误画成虚线。
+  const sessionOf = new Map(items.map((node) => [node.nodeKey, node.sessionId] as const));
+  const sessionsWithActive = new Set<string>();
+  for (const key of activeNodes) {
+    const sessionId = sessionOf.get(key);
+    if (sessionId !== undefined) sessionsWithActive.add(sessionId);
+  }
+  for (const session of graph.sessions) {
+    if (sessionsWithActive.has(session.id)) continue;
+    const last = items.findLast((node) => node.sessionId === session.id);
+    if (last === undefined) continue;
+    let key: string | undefined = last.nodeKey;
+    while (key !== undefined && !activeNodes.has(key)) {
+      activeNodes.add(key);
+      key = parentOf.get(key);
+    }
+  }
 
   // 收起：分叉点的全部子孙不画；记下每个分叉点藏了几个（只数它自己藏出来的节点）。
   const hidden = new Set<string>();
