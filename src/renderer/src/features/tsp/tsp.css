@@ -2676,6 +2676,16 @@ button.tsp-sh-fold:focus-visible {
   font-size: var(--fs-code-sm);
   color: var(--text-3);
 }
+/* 没有 answer 时 omp 会在来源行里再放一段 excerpt；它必须独占标题下方一行，不能和域名共用 grid area。 */
+.tsp-row[data-role="omp.tool.source"] > .tsp-text[data-role="omp.tool.excerpt"] {
+  grid-column: 1 / -1;
+  grid-row: 3;
+  align-self: stretch;
+  padding-top: var(--space-1);
+  font-family: var(--font-sans);
+  font-size: var(--fs-xs);
+  color: var(--text-3);
+}
 .tsp-row[data-role="omp.tool.source"] .tsp-link {
   color: var(--text);
   outline: none;

@@ -59,9 +59,9 @@ function useBlank({ node, ctx }: NodeProps, extra = false): boolean {
   return useTspNoVisibleChild(ctx.taskId, ctx.sf, node.c, grows || extra ? "off" : "container");
 }
 
-/** 搜索来源（omp.tool.files 里是 omp.tool.source 行）：整列排成卡片网格，见 tsp.css。 */
+/** 搜索来源（omp.tool.files / omp.tool.sources 里是 omp.tool.source 行）：整列排成卡片网格，见 tsp.css。 */
 function hasSourceRows({ node, ctx }: NodeProps): boolean {
-  if (node.p.role !== "omp.tool.files") return false;
+  if (node.p.role !== "omp.tool.files" && node.p.role !== "omp.tool.sources") return false;
   return node.c.some((id) => {
     const child = peekTspNode(ctx.taskId, ctx.sf, id);
     return child?.k === "row" && child.p.role === "omp.tool.source";
