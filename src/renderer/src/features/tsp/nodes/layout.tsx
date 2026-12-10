@@ -8,7 +8,7 @@ import { AskGateRoleContext } from "../interactive/List.tsx";
 import { Button } from "../interactive/Button.tsx";
 import { ERROR_CARD_ROLE } from "../../../../../shared/tsp/error-turn.ts";
 import { RetryButton } from "../../session-info/RetryButton.tsx";
-import { Clamp } from "../Clamp.tsx";
+import { Clamp, USER_BUBBLE_LINES } from "../Clamp.tsx";
 import { keyboardFocused } from "../../../ui/input-modality.ts";
 import { FoldCtx, NO_FOLD, OPEN_FOLD, useFoldState } from "../fold-context.ts";
 import { resolveIconName, toolIconName } from "../icon-names.ts";
@@ -453,8 +453,6 @@ function useKeyboardFocus(enabled: boolean): {
     },
   };
 }
-
-const USER_BUBBLE_LINES = 12;
 
 export function Card(props: NodeProps) {
   const { node } = props;

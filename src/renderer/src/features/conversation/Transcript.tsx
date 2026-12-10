@@ -6,6 +6,7 @@ import { useId, useLayoutEffect, useMemo, useRef, useState, type RefObject } fro
 import type { TaskId } from "../../../../shared/ipc.ts";
 import { Markdown } from "../../markdown/index.ts";
 import type { Turn, TurnUser } from "./model.ts";
+import { Clamp, USER_BUBBLE_LINES } from "../tsp/Clamp.tsx";
 import { ProcessDetails } from "./ProcessDetails.tsx";
 import { useStickToBottom } from "./use-stick-to-bottom.ts";
 import "./conversation.css";
@@ -44,7 +45,8 @@ function UserTurn({ taskId, user }: { taskId: TaskId; user: TurnUser }) {
   return (
     <div className="tsp-card nohead" data-role="omp.user" data-testid="transcript-user">
       <div className="tsp-card-body">
-        <div className="tsp-user-clamp">
+        {/* 超长输入和主聊天一样折到 12 行（Clamp 自己带"N more lines"按钮）。 */}
+        <Clamp lines={USER_BUBBLE_LINES} className="tsp-user-clamp">
           {user.kind === "bash" ? (
             <div className="transcript-bash">
               <div className="transcript-bash-cmd">{user.text}</div>
@@ -55,7 +57,7 @@ function UserTurn({ taskId, user }: { taskId: TaskId; user: TurnUser }) {
           ) : (
             <Markdown source={user.text} streaming={false} pathTaskId={taskId} />
           )}
-        </div>
+        </Clamp>
       </div>
     </div>
   );

@@ -21,6 +21,9 @@ interface ClampProps {
   children: ReactNode | ((shown: number | null) => ReactNode);
 }
 
+/** 用户气泡超过这么多行就折叠：主聊天和面板里的 Transcript 共用同一个数。 */
+export const USER_BUBBLE_LINES = 12;
+
 function lineHeight(el: HTMLElement): number {
   const value = Number.parseFloat(getComputedStyle(el).getPropertyValue("--tsp-lh"));
   return Number.isFinite(value) && value > 0 ? value : 20;
