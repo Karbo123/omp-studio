@@ -70,7 +70,7 @@ export interface ProjectChatGraphCurve {
   /** 曲线起点节点 key（也是曲线 id）。 */
   id: string;
   sessionId: string;
-  /** 颜色按 lane 取 chart 系列色。 */
+  /** 几何 lane（用于标题/锚点垂直位置），不决定颜色。 */
   lane: number;
   startNodeKey: string;
   nodeKeys: string[];
@@ -79,6 +79,10 @@ export interface ProjectChatGraphCurve {
   /** 子曲线吸附在父曲线的哪个轮次上。 */
   anchorNodeKey: string | null;
   crossSession: boolean;
+  /** 曲线上的消息都在当前生效的会话路径上：实线；否则是已切走的历史分支：虚线。 */
+  active: boolean;
+  /** 会话颜色索引：同一个 session 的所有曲线共用，不同 session 分开。 */
+  colorIndex: number;
   p0: ProjectChatGraphPoint;
   p1: ProjectChatGraphPoint;
   c1: ProjectChatGraphPoint;
@@ -271,6 +275,11 @@ export function layoutProjectChatGraph(
   const byKey = new Map(graph.nodes.map((node) => [node.nodeKey, node]));
   const sessionById = new Map(graph.sessions.map((session) => [session.id, session]));
   const currentSessionId = graph.currentSessionId ?? null;
+  // 颜色只按 session 分：同一会话的所有分支（含被 tree 切走的旧分支）同色。
+  const colorBySession = new Map<string, number>();
+  for (const session of graph.sessions) {
+    if (!colorBySession.has(session.id)) colorBySession.set(session.id, colorBySession.size);
+  }
 
   const currentChain = new Set<string>();
   for (let id = currentSessionId; id !== null && !currentChain.has(id);) {
@@ -489,6 +498,8 @@ export function layoutProjectChatGraph(
       id: startKey,
       sessionId: first.sessionId,
       lane: first.lane,
+      colorIndex: colorBySession.get(first.sessionId) ?? 0,
+      active: nodeKeys.every((key) => drawn.get(key)?.onCurrentBranch === true),
       startNodeKey: startKey,
       nodeKeys,
       parentCurveId: parentCurve?.id ?? null,

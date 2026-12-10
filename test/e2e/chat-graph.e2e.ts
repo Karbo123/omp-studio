@@ -128,7 +128,7 @@ const initialGraph = {
     graphNode("s1", "u1", "Plan the chat graph", null),
     graphNode("s1", "u2", "Add the sidebar entry", "u1"),
     graphNode("s1", "u3", "Polish the layout", "u2", { current: true }),
-    graphNode("s1", "u4", "Keep this branch", "u2"),
+    graphNode("s1", "u4", "Keep this branch", "u2", { onCurrentBranch: false }),
   ],
   edges: [
     { source: "s1:u1", target: "s1:u2", crossSession: false },
@@ -257,8 +257,29 @@ for (const viewport of [
       await expect(page.getByTestId("chat-graph-curve")).toHaveCount(2);
       await expect(page.getByTestId("chat-graph-session-title")).toHaveCount(2);
       await expect(page.getByTestId("chat-graph-session-title").first()).toContainText("Graph root session");
-      await expect(page.locator('[data-testid="chat-graph-curve"][data-curve-id="s1:u1"]')).toHaveCount(1);
-      await expect(page.locator('[data-testid="chat-graph-curve"][data-curve-id="s1:u4"]')).toHaveCount(1);
+      const rootCurve = page.locator('[data-testid="chat-graph-curve"][data-curve-id="s1:u1"]');
+      const oldBranch = page.locator('[data-testid="chat-graph-curve"][data-curve-id="s1:u4"]');
+      await expect(rootCurve).toHaveCount(1);
+      await expect(oldBranch).toHaveCount(1);
+      // 同 session 的旧 tree 分支：同色、未激活，实线/虚线由 active 决定。
+      await expect(rootCurve).toHaveAttribute("data-active", "true");
+      await expect(oldBranch).not.toHaveAttribute("data-active");
+      expect(await rootCurve.getAttribute("data-color-index")).toBe(await oldBranch.getAttribute("data-color-index"));
+      await expect(rootCurve.locator("path.chat-graph-curve")).not.toHaveAttribute("stroke-dasharray");
+      await expect(oldBranch.locator("path.chat-graph-curve")).toHaveAttribute("stroke-dasharray", /.+/);
+      // 悬停曲线即显示两个端点，且端点上覆盖更大的透明拖拽热区。
+      const curveBox = await rootCurve.locator("path").first().boundingBox();
+      expect(curveBox).not.toBeNull();
+      await page.mouse.move(curveBox!.x + 8, curveBox!.y + curveBox!.height / 2);
+      const handles = rootCurve.getByTestId("chat-graph-handle");
+      const handleHits = rootCurve.getByTestId("chat-graph-handle-hit");
+      await expect(handles).toHaveCount(2);
+      await expect(handleHits).toHaveCount(2);
+      const [visibleRadius, hitRadius] = await Promise.all([
+        handles.first().getAttribute("r"),
+        handleHits.first().getAttribute("r"),
+      ]);
+      expect(Number(hitRadius)).toBeGreaterThan(Number(visibleRadius));
       await page.getByTestId("chat-graph-dialog-close").click();
       await expect(dialog).toBeHidden();
       await taskRow.getByRole("button", { name: "More actions" }).click();
@@ -315,7 +336,7 @@ for (const viewport of [
       await expect(card).toBeVisible();
 
       // 拖拽主线终点：长度变化后「重置布局」可用；点击重置恢复默认并重新 fit。
-      const endHandle = page.locator('[data-testid="chat-graph-handle"][data-curve-id="s1:u1"][data-end="end"]');
+      const endHandle = page.locator('[data-testid="chat-graph-handle-hit"][data-curve-id="s1:u1"][data-end="end"]');
       const before = await endHandle.boundingBox();
       expect(before).not.toBeNull();
       await page.mouse.move(before!.x + before!.width / 2, before!.y + before!.height / 2);
@@ -351,7 +372,14 @@ for (const viewport of [
       await graphButton.click();
       await expect(dialog).toBeVisible();
       await expect(page.getByTestId("chat-graph-curve")).toHaveCount(3);
-      await expect(page.locator('[data-testid="chat-graph-curve"][data-curve-id="s2:u1"]')).toHaveCount(1);
+      const forkedCurve = page.locator('[data-testid="chat-graph-curve"][data-curve-id="s2:u1"]');
+      await expect(forkedCurve).toHaveCount(1);
+      // fork 出的新 session 也是激活路径：实线，颜色与 s1 不同。
+      await expect(forkedCurve).toHaveAttribute("data-active", "true");
+      await expect(forkedCurve.locator("path.chat-graph-curve")).not.toHaveAttribute("stroke-dasharray");
+      expect(await forkedCurve.getAttribute("data-color-index")).not.toBe(
+        await rootCurve.getAttribute("data-color-index"),
+      );
       await page.getByTestId("chat-graph-dialog-close").click();
       await expect(dialog).toBeHidden();
 

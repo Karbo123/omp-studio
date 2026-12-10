@@ -207,6 +207,10 @@ describe("layoutProjectChatGraph", () => {
     expect(child.titleY).toBeCloseTo(child.p1.y - 24, 6);
     expect(child.titleWidth).toBeGreaterThan(0);
     expect(projectGraphCurvePath(child)).toContain(`L ${child.p1.x} ${child.p1.y}`);
+    // 跨会话 fork 的两个 session 都是激活路径：实线、不同颜色。
+    expect(root.active).toBe(true);
+    expect(child.active).toBe(true);
+    expect(root.colorIndex).not.toBe(child.colorIndex);
     // 节点坐标就是曲线上的刻度中心。
     for (const node of layout.nodes) {
       const tick = layout.curves
@@ -235,6 +239,26 @@ describe("layoutProjectChatGraph", () => {
     expect(fourth?.anchorNodeKey).toBe("s1:u2");
     expect(fourth?.lane).toBe(1);
     expect(layout.nodes.find((node) => node.nodeKey === "s2:u1")?.lane).toBe(2);
+  });
+
+  it("同会话 tree 回溯：旧分支是未激活虚线，和当前分支共用 session 颜色", async () => {
+    const view = await graph();
+    const oldBranch = {
+      ...view.nodes[2]!,
+      nodeKey: "s1:u4",
+      entryId: "u4",
+      parentEntryId: "u2",
+      onCurrentBranch: false,
+      current: false,
+    };
+    view.nodes.splice(3, 0, oldBranch);
+    view.edges.push({ source: "s1:u2", target: "s1:u4", crossSession: false });
+    const layout = layoutProjectChatGraph({ ...view, currentSessionId: "s1" });
+    const current = layout.curves.find((curve) => curve.nodeKeys.includes("s1:u3"))!;
+    const inactive = layout.curves.find((curve) => curve.nodeKeys.includes("s1:u4"))!;
+    expect(current.active).toBe(true);
+    expect(inactive.active).toBe(false);
+    expect(inactive.colorIndex).toBe(current.colorIndex);
   });
 
   it("收起分叉点：子曲线一起隐藏，父曲线收在锚点；节点记 +N", async () => {

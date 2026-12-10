@@ -30,6 +30,8 @@ const laneColors = ["--chart-1", "--chart-2", "--chart-3", "--chart-4", "--chart
 const tickRadius = 140;
 const tickSnap = 24;
 const handleRadius = 24;
+/** 端点热区半径（屏幕像素）：大于可见圆点，按下时优先于画布平移。 */
+const handleHitRadius = 16;
 const minZoom = 0.1;
 const maxZoom = 4;
 
@@ -55,8 +57,8 @@ function distance(a: ProjectChatGraphPoint, b: ProjectChatGraphPoint): number {
   return Math.hypot(a.x - b.x, a.y - b.y);
 }
 
-function laneColor(lane: number): string {
-  return `var(${laneColors[lane % laneColors.length]})`;
+function sessionColor(index: number): string {
+  return `var(${laneColors[index % laneColors.length]})`;
 }
 
 export interface ChatGraphCanvasProps {
@@ -82,6 +84,7 @@ export function ChatGraphCanvas(props: ChatGraphCanvasProps) {
   const [viewport, setViewport] = useState<Viewport>({ x: 0, y: 0, zoom: 1 });
   const [pointer, setPointer] = useState<ProjectChatGraphPoint | null>(null);
   const [hoverTick, setHoverTick] = useState<string | null>(null);
+  const [hoverCurve, setHoverCurve] = useState<string | null>(null);
   const [hoverHandle, setHoverHandle] = useState<{ curveId: string; end: "start" | "end" } | null>(null);
   const [selectedCurve, setSelectedCurve] = useState<string | null>(null);
   const [selectedTick, setSelectedTick] = useState<string | null>(null);
@@ -279,17 +282,33 @@ export function ChatGraphCanvas(props: ChatGraphCanvasProps) {
     setPointer(graph);
     const rect = container.current?.getBoundingClientRect();
     if (rect === undefined) return;
+    // 端点显隐按到曲线的实际距离，而不是依赖透明命中路径的 pointerenter：
+    // 曲线只有 2px，鼠标从旁边靠近时也能稳定出现端点。
+    let nextHoverCurve: string | null = null;
+    let bestCurveDistance = 12 / viewport.zoom;
+    for (const curve of props.layout.curves) {
+      let distanceToCurve = Number.POSITIVE_INFINITY;
+      for (let index = 0; index <= 16; index += 1) {
+        distanceToCurve = Math.min(
+          distanceToCurve,
+          distance(graph, projectGraphPointAtLength(curve, (curve.length * index) / 16)),
+        );
+      }
+      if (distanceToCurve <= bestCurveDistance) {
+        bestCurveDistance = distanceToCurve;
+        nextHoverCurve = curve.id;
+      }
+    }
+    setHoverCurve((current) => (current === nextHoverCurve ? current : nextHoverCurve));
     let nextHandle: { curveId: string; end: "start" | "end" } | null = null;
-    if (selectedCurve === null) {
-      let bestHandle = handleRadius / viewport.zoom;
-      for (const curve of props.layout.curves) {
-        for (const end of ["start", "end"] as const) {
-          const point = end === "start" ? curve.p0 : curve.p1;
-          const distanceToHandle = distance(graph, point);
-          if (distanceToHandle <= bestHandle) {
-            bestHandle = distanceToHandle;
-            nextHandle = { curveId: curve.id, end };
-          }
+    let bestHandle = handleRadius / viewport.zoom;
+    for (const curve of props.layout.curves) {
+      for (const end of ["start", "end"] as const) {
+        const point = end === "start" ? curve.p0 : curve.p1;
+        const distanceToHandle = distance(graph, point);
+        if (distanceToHandle <= bestHandle) {
+          bestHandle = distanceToHandle;
+          nextHandle = { curveId: curve.id, end };
         }
       }
     }
@@ -330,6 +349,7 @@ export function ChatGraphCanvas(props: ChatGraphCanvasProps) {
     if (pan.current !== null || handleDrag !== null) return;
     setPointer(null);
     setHoverTick(null);
+    setHoverCurve(null);
     setHoverHandle(null);
   };
 
@@ -469,6 +489,8 @@ export function ChatGraphCanvas(props: ChatGraphCanvasProps) {
                 data-testid="chat-graph-curve"
                 data-curve-id={curve.id}
                 data-selected={isSelected || undefined}
+                data-active={curve.active || undefined}
+                data-color-index={curve.colorIndex}
               >
                 <path
                   d={path}
@@ -487,7 +509,7 @@ export function ChatGraphCanvas(props: ChatGraphCanvasProps) {
                   <path
                     d={path}
                     fill="none"
-                    stroke={laneColor(curve.lane)}
+                    stroke={sessionColor(curve.colorIndex)}
                     strokeWidth={9 / viewport.zoom}
                     strokeLinecap="round"
                     opacity={0.16}
@@ -497,10 +519,10 @@ export function ChatGraphCanvas(props: ChatGraphCanvasProps) {
                 <path
                   d={path}
                   fill="none"
-                  stroke={laneColor(curve.lane)}
+                  stroke={sessionColor(curve.colorIndex)}
                   strokeWidth={(isSelected ? 3.5 : 2) / viewport.zoom}
                   strokeLinecap="round"
-                  strokeDasharray={curve.crossSession ? `${6 / viewport.zoom} ${5 / viewport.zoom}` : undefined}
+                  strokeDasharray={curve.active ? undefined : `${6 / viewport.zoom} ${5 / viewport.zoom}`}
                   opacity={opacity}
                   pointerEvents="none"
                   className="chat-graph-curve"
@@ -510,7 +532,7 @@ export function ChatGraphCanvas(props: ChatGraphCanvasProps) {
                   x={curve.flatStartX + 8 / viewport.zoom}
                   y={curve.p1.y + (curve.p0.y < curve.p1.y ? -24 : 24) / viewport.zoom}
                   fontSize={11 / viewport.zoom}
-                  fill={laneColor(curve.lane)}
+                  fill={sessionColor(curve.colorIndex)}
                   opacity={opacity}
                   aria-label={curve.titleFull}
                   data-testid="chat-graph-session-title"
@@ -528,7 +550,7 @@ export function ChatGraphCanvas(props: ChatGraphCanvasProps) {
                       cx={tick.point.x}
                       cy={tick.point.y}
                       r={3 / viewport.zoom}
-                      fill={laneColor(curve.lane)}
+                      fill={sessionColor(curve.colorIndex)}
                       stroke="var(--bg-sunken)"
                       strokeWidth={1 / viewport.zoom}
                       data-graph-interactive
@@ -542,26 +564,43 @@ export function ChatGraphCanvas(props: ChatGraphCanvasProps) {
                     />
                   );
                 })}
-                {(isSelected || (selectedCurve === null && hoverHandle?.curveId === curve.id)) &&
+                {(isSelected ||
+                  hoverCurve === curve.id ||
+                  hoverHandle?.curveId === curve.id ||
+                  handleDrag?.curveId === curve.id) &&
                   (["start", "end"] as const).map((end) => {
                     const point = end === "start" ? curve.p0 : curve.p1;
                     const hot = hoverHandle?.curveId === curve.id && hoverHandle.end === end;
+                    const cursor = end === "start" && curve.parentCurveId !== null ? "ew-resize" : "grab";
                     return (
-                      <circle
-                        key={`handle-${curve.id}-${end}`}
-                        cx={point.x}
-                        cy={point.y}
-                        r={(hot ? 6 : 4.5) / viewport.zoom}
-                        fill="var(--bg-overlay)"
-                        stroke={laneColor(curve.lane)}
-                        strokeWidth={2 / viewport.zoom}
-                        data-graph-interactive
-                        data-testid="chat-graph-handle"
-                        data-curve-id={curve.id}
-                        data-end={end}
-                        style={{ cursor: end === "start" && curve.parentCurveId !== null ? "ew-resize" : "grab" }}
-                        onPointerDown={(event) => startHandle(event, curve, end)}
-                      />
+                      <g key={`handle-${curve.id}-${end}`}>
+                        <circle
+                          cx={point.x}
+                          cy={point.y}
+                          r={(hot ? 6 : 4.5) / viewport.zoom}
+                          fill="var(--bg-overlay)"
+                          stroke={sessionColor(curve.colorIndex)}
+                          strokeWidth={2 / viewport.zoom}
+                          pointerEvents="none"
+                          data-testid="chat-graph-handle"
+                          data-curve-id={curve.id}
+                          data-end={end}
+                        />
+                        {/* 透明热区比圆点大：按下即进入端点拖拽，不再落到画布平移。 */}
+                        <circle
+                          cx={point.x}
+                          cy={point.y}
+                          r={handleHitRadius / viewport.zoom}
+                          fill="transparent"
+                          pointerEvents="all"
+                          data-graph-interactive
+                          data-testid="chat-graph-handle-hit"
+                          data-curve-id={curve.id}
+                          data-end={end}
+                          style={{ cursor }}
+                          onPointerDown={(event) => startHandle(event, curve, end)}
+                        />
+                      </g>
                     );
                   })}
               </g>
@@ -608,7 +647,7 @@ export function ChatGraphCanvas(props: ChatGraphCanvasProps) {
             const length = ((locked ? 22 : hot || matched ? 20 : 12) * heightFactor) / viewport.zoom;
             const width = (locked ? 2.5 : hot || matched ? 2 : 1.5) / viewport.zoom;
             const color = locked
-              ? laneColor(selected?.lane ?? 0)
+              ? sessionColor(selected?.colorIndex ?? 0)
               : matched
                 ? "var(--accent)"
                 : hot
