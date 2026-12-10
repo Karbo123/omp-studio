@@ -633,6 +633,8 @@ export interface PreCompactionNode {
   timestamp: number | null;
   /** compaction：压缩前的 token 数。 */
   tokensBefore?: number;
+  /** 用户消息在 firstKeptEntryId 之后的保留区间里（TSP 也画，历史区按原文去重只删这些）。 */
+  kept?: boolean;
 }
 
 /**

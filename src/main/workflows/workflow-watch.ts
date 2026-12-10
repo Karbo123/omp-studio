@@ -48,8 +48,26 @@ export interface WorkflowWatchOptions {
   intervalMs?: number;
 }
 
+/**
+ * 会话链：自己 + `parentSession` 一路往上（最多 8 层）。fork / 恢复出来的任务，
+ * 父会话里启动的 run 仍属于同一段对话，面板里也要能看到。
+ */
+async function sessionLineage(header: { id: string; parentSession: string | null }): Promise<ReadonlySet<string>> {
+  const ids = new Set<string>([header.id]);
+  let parent = header.parentSession;
+  for (let depth = 0; depth < 8 && parent !== null; depth += 1) {
+    const next = await readSessionHeader(parent);
+    if (next === null || ids.has(next.id)) break;
+    ids.add(next.id);
+    parent = next.parentSession;
+  }
+  return ids;
+}
+
 /** Polls the run directories for the owning task session. */
 export class WorkflowWatch {
+  /** 构造时那轮首查（启动流程和测试都等它，不用 sleep 猜）。 */
+  readonly ready: Promise<void>;
   readonly #options: WorkflowWatchOptions;
   readonly #mtimes = new Map<string, number>();
   readonly #known = new Map<string, WorkflowRunView>();
@@ -58,6 +76,7 @@ export class WorkflowWatch {
   #disposed = false;
   #sessionFile: string | null | undefined;
   #sessionId: string | null = null;
+  #sessionIds: ReadonlySet<string> = new Set();
   #last = "";
 
   constructor(options: WorkflowWatchOptions) {
@@ -65,7 +84,7 @@ export class WorkflowWatch {
     const interval = options.intervalMs ?? POLL_MS;
     this.#timer = setInterval(() => void this.poll(), interval);
     this.#timer.unref?.();
-    void this.poll();
+    this.ready = this.poll();
   }
 
   async poll(): Promise<void> {
@@ -77,17 +96,18 @@ export class WorkflowWatch {
       // until it exists, then cache the id for this file.
       if (sessionFile !== this.#sessionFile || (sessionFile !== null && this.#sessionId === null)) {
         this.#sessionFile = sessionFile;
-        const nextSessionId = sessionFile === null ? null : ((await readSessionHeader(sessionFile))?.id ?? null);
+        const header = sessionFile === null ? null : await readSessionHeader(sessionFile);
+        const nextSessionId = header?.id ?? null;
         if (nextSessionId !== this.#sessionId) {
           this.#known.clear();
           this.#mtimes.clear();
           this.#last = "";
         }
         this.#sessionId = nextSessionId;
+        this.#sessionIds = header === null ? new Set() : await sessionLineage(header);
       }
-      const sessionId = this.#sessionId;
-      if (sessionId === null) return;
-      const runs = await this.#readRuns(sessionId);
+      if (this.#sessionIds.size === 0) return;
+      const runs = await this.#readRuns(this.#sessionIds);
       const serialized = JSON.stringify(runs);
       if (serialized === this.#last) return;
       this.#last = serialized;
@@ -100,7 +120,7 @@ export class WorkflowWatch {
     }
   }
 
-  async #readRuns(sessionId: string): Promise<WorkflowRunView[]> {
+  async #readRuns(sessionIds: ReadonlySet<string>): Promise<WorkflowRunView[]> {
     const dirs = workflowRunsDirs(this.#options.cwd(), this.#options.home);
     const seen = new Set<string>();
     const listed = new Set<string>();
@@ -129,7 +149,8 @@ export class WorkflowWatch {
           }
           this.#mtimes.set(file, info.mtimeMs);
           const parsed: unknown = JSON.parse(await readFile(file, "utf8"));
-          if (workflowRunSessionId(parsed) !== sessionId) {
+          const owner = workflowRunSessionId(parsed);
+          if (owner === null || !sessionIds.has(owner)) {
             this.#known.delete(file);
             this.#mtimes.delete(file);
             continue;

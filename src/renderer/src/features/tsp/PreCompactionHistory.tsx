@@ -13,6 +13,7 @@ import {
 import { Markdown } from "../../markdown/Markdown.tsx";
 import { useT } from "../../i18n/use-t.ts";
 import { useSettings } from "../../store/settings-store.ts";
+import { Clamp, USER_BUBBLE_LINES } from "./Clamp.tsx";
 import { useTspDerived } from "./tsp-store.ts";
 import { usePreCompactionNodes } from "./pre-compaction-store.ts";
 import { formatCount } from "../composer/usage-format.ts";
@@ -82,11 +83,12 @@ function HistoryNode({ taskId, node }: { taskId: TaskId; node: PreCompactionNode
         data-testid="tsp-history-user"
       >
         <div className="tsp-card-body">
-          <div className="tsp-user-clamp">
+          {/* 超长输入和主聊天一样折到 12 行，历史区不抢正文高度。 */}
+          <Clamp lines={USER_BUBBLE_LINES} className="tsp-user-clamp">
             <div className="tsp-md">
               <Markdown source={node.text} streaming={false} pathTaskId={taskId} />
             </div>
-          </div>
+          </Clamp>
         </div>
       </div>
     );

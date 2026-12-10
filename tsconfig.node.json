@@ -77,6 +77,7 @@
     "src/renderer/src/features/tsp/shell-view.ts",
     "src/renderer/src/features/tsp/icon-names.ts",
     "src/renderer/src/features/agents/agent-model.ts",
+    "src/renderer/src/features/agents/agents-history.ts",
     "src/renderer/src/features/session-toggles/toggle-slash.ts",
     "src/renderer/src/features/conversation/tree-focus.ts",
     "src/renderer/src/features/tsp/span-tokens.ts",

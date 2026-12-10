@@ -22,6 +22,7 @@ import { AgentsActivity } from "./AgentsActivity.tsx";
 import { AgentsTimeline } from "./AgentsTimeline.tsx";
 import { AgentRow } from "./AgentRow.tsx";
 import { canSteer, hubStatus, sameAgents, sortAgents } from "./agent-model.ts";
+import { mergeAgentHistory } from "./agents-history.ts";
 import { closeAgentsPanel, selectAgent } from "./agents-store.ts";
 import { SteerBox } from "./SteerBox.tsx";
 import "../file-preview/file-preview.css";
@@ -60,9 +61,10 @@ export function AgentsPanel({
   const revived = useTaskValue(taskId, (task) => JSON.stringify(task?.revivedSubagents ?? {}));
   // omp 聚焦在某个子代理上时，主界面画的是它的会话，文档里没有 agent 节点，列表是空的（实测 hub-steer 录制）。
   const focusedAgent = useTspDerived(taskId, focusedAgentName, Object.is);
+  // 合并历史：omp 聚焦到某个子代理或压缩删掉旧卡片时，列表不要跟着清空 / 变少。
   const agents = useMemo(
-    () => sortAgents(withRevived(derived, JSON.parse(revived) as Record<string, number>)),
-    [derived, revived],
+    () => sortAgents(mergeAgentHistory(taskId, withRevived(derived, JSON.parse(revived) as Record<string, number>))),
+    [taskId, derived, revived],
   );
   const driving = useTspDrive(taskId);
   const drive = driving?.kind === "hub" ? driving : null;

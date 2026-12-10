@@ -246,6 +246,8 @@ export function ConversationLine({ taskId, scroller }: { taskId: TaskId; scrolle
     };
     const retry = () => {
       if (attempt()) return;
+      // TSP 列表还没到：等 messages 变化让 effect 重跑，别在冷启动时把请求倒计时耗掉。
+      if (messages.length === 0) return;
       tries += 1;
       if (tries <= 8) timer = window.setTimeout(retry, 150);
       else clearMessageFocus(taskId);

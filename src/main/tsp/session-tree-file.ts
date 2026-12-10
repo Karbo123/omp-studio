@@ -310,7 +310,7 @@ export function preCompactionEntries(
     for (const entry of branch.slice(keptIndex, latest)) {
       const text = userEntryFullText(entry.raw);
       if (text === null || text.trim() === "") continue;
-      nodes.push({ entryId: entry.id, kind: "user", text, timestamp: entryTimestamp(entry.raw) });
+      nodes.push({ entryId: entry.id, kind: "user", text, timestamp: entryTimestamp(entry.raw), kept: true });
     }
   }
   const marker = preCompactionNodeOf(compaction);
