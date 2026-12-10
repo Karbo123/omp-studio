@@ -365,117 +365,6 @@
   overflow-wrap: anywhere;
 }
 
-.workflows-block-label {
-  margin-bottom: var(--space-1);
-  font-size: 10px;
-  font-weight: var(--fw-medium);
-  letter-spacing: 0.04em;
-  color: var(--text-3);
-  text-transform: uppercase;
-}
-
-.workflows-pre {
-  margin: 0;
-  padding: var(--space-2);
-  overflow: auto;
-  font-family: var(--font-mono);
-  font-size: var(--fs-xs);
-  line-height: 1.5;
-  color: var(--text-2);
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-  background: var(--bg-raised);
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-md);
-}
-
-.workflows-prompt {
-  max-height: 150px;
-}
-
-.workflows-session {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-2);
-}
-
-.workflows-entry {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-1);
-  padding-left: var(--space-2);
-  border-left: 1px solid var(--border);
-}
-
-.workflows-entry[data-role="user"] {
-  border-left-color: var(--accent);
-}
-
-.workflows-entry[data-kind="toolCall"] {
-  border-left-color: var(--border-strong);
-}
-
-.workflows-entry[data-kind="toolResult"] {
-  border-left-color: var(--border-subtle);
-}
-
-.workflows-entry[data-error="true"] {
-  border-left-color: var(--st-error);
-}
-
-.workflows-entry-role {
-  display: flex;
-  gap: var(--space-1);
-  align-items: center;
-  min-width: 0;
-  font-size: 10px;
-  color: var(--text-3);
-}
-
-.workflows-entry-role code {
-  font-family: var(--font-mono);
-  color: var(--text-2);
-}
-
-.workflows-entry-path {
-  overflow: hidden;
-  color: var(--text-3);
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.workflows-entry-text {
-  font-size: var(--fs-xs);
-  color: var(--text-2);
-}
-
-.workflows-entry-text .md {
-  font-size: var(--fs-xs);
-  line-height: 1.55;
-}
-
-.workflows-code {
-  max-height: 220px;
-}
-
-.workflows-entry[data-error="true"] .workflows-code {
-  color: var(--st-error);
-}
-
-.workflows-output {
-  max-height: 360px;
-  padding: var(--space-2);
-  overflow: auto;
-  font-size: var(--fs-xs);
-  background: var(--bg-raised);
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-md);
-}
-
-.workflows-output .md {
-  font-size: var(--fs-xs);
-}
-
 @container (max-width: 380px) {
   .workflows-stats {
     flex-wrap: wrap;
@@ -669,4 +558,120 @@
   border: 0;
   border-top: 2px dashed var(--st-waiting-text);
   border-radius: 0;
+}
+
+/* Trigger settings popover: the header sits at the top of the panel, so the
+   popover opens downward (fitInside reads the auto bottom). */
+.workflows-trigger-anchor {
+  flex: none;
+}
+
+.workflows-trigger-popover {
+  top: calc(100% + var(--space-2));
+  bottom: auto;
+}
+
+.workflows-trigger-form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  padding: var(--space-1);
+}
+
+.workflows-trigger-row {
+  display: flex;
+  gap: var(--space-2);
+  align-items: center;
+  justify-content: space-between;
+}
+
+.workflows-trigger-field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1-5);
+  min-width: 0;
+}
+
+.workflows-trigger-label {
+  font-size: var(--fs-xs);
+  color: var(--text-2);
+}
+
+/* Four mode segments share the popover width; keep the labels on one line. */
+.workflows-trigger-form .ui-seg {
+  display: flex;
+  width: 100%;
+}
+
+.workflows-trigger-form .ui-seg > button {
+  flex: 1 1 0;
+  min-width: 0;
+  padding: 0 var(--space-1);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.workflows-trigger-words {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1);
+}
+
+.workflows-trigger-word {
+  display: inline-flex;
+  gap: var(--space-0-5);
+  align-items: center;
+  max-width: 100%;
+  height: var(--control-h-sm);
+  padding: 0 var(--space-0-5) 0 var(--space-2);
+  background: var(--bg-active);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-pill);
+  font-family: var(--font-mono);
+  font-size: var(--fs-xs);
+  color: var(--text-2);
+}
+
+.workflows-trigger-word-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.workflows-trigger-word .ui-icon-btn {
+  width: var(--space-4);
+  height: var(--space-4);
+}
+
+.workflows-trigger-word-add {
+  display: flex;
+  gap: var(--space-1);
+  align-items: center;
+}
+
+.workflows-trigger-word-add .ui-field {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.workflows-trigger-word-add .ui-btn {
+  flex: none;
+}
+
+/* 触发设置浮层的标题行：左边标题，右边自动保存状态（保存中… / 已保存），高度固定不跳。 */
+.workflows-trigger-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-3);
+  min-height: var(--lh-base);
+}
+.workflows-save-state {
+  color: var(--text-3);
+  font-size: var(--fs-xs);
+  transition: color var(--dur-fast) var(--ease-out);
+}
+.workflows-save-state[data-state="saved"] {
+  color: var(--st-done);
 }

@@ -72,6 +72,7 @@ export const composer = {
   "context.detailsClose": "Hide details",
   "context.detailReading": "Reading content…",
   "context.noContent": "No content to show",
+  "context.clickToCopy": "Click to copy",
   "breakdown.title": "Session usage by model",
   "breakdown.failed": "Couldn't read the session file: {message}",
   "breakdown.whole": "{tokens} tokens · {cost} including before compaction",

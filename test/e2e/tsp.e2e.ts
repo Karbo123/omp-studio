@@ -3718,15 +3718,12 @@ test("子代理完成度(TSP):wait 磁贴画进度环和百分比,子代理面�
     // 从主进程记下的开始时刻起算,不停在 0s。
     await expect(beta.getByTestId("agents-row-time")).toHaveText(/^[1-9]\d*s$|^\d+m \d{2}s$/);
     await expect(beta.locator('[data-testid="agents-row-time"] + [data-testid="agents-row-progress"]')).toHaveCount(1);
-    // 同 omp 的 Agent Hub:一打开就有选中项(列表第一个)和它的详情;对话记录默认收起(工具调用的细节不摆出来),点开才显示。
+    // 同 omp 的 Agent Hub:一打开就有选中项(列表第一个)和它的详情。
+    // 对话记录现在直接以主聊天风格铺开（不再有二级折叠），工具卡片一打开就在。
     await expect(panel.getByTestId("agents-detail")).toHaveAttribute("data-name", "Alpha");
     // 思考强度跟在模型后面(录制里 omp 的 agent.thinking 是 thinkingLow)。
     await expect(panel.getByTestId("agents-detail-thinking")).toHaveText("Low");
-    const recordToggle = panel.getByTestId("agents-record-toggle");
-    await expect(recordToggle).toHaveAttribute("aria-expanded", "false");
-    await expect(panel.locator(".agents-record .step-tool")).toHaveCount(0);
-    await recordToggle.click();
-    await expect(recordToggle).toHaveAttribute("aria-expanded", "true");
+    await expect(panel.getByTestId("agents-record-toggle")).toHaveCount(0);
     await expect(panel.locator(".agents-record .step-tool").first()).toBeVisible();
     await beta.click();
     await expect(panel.getByTestId("agents-detail")).toContainText("55%");
@@ -5230,7 +5227,9 @@ test("dynamic workflow 面板:显示本会话的 run、agent graph 和 subagent"
     await agentSelect.click();
     await page.getByRole("option", { name: /Alpha/ }).click();
     await expect(agentSelect).toContainText("Alpha");
-    await expect(panel).toContainText("route table");
+    // 记录按主聊天风格铺开：用户气泡 + 工具卡（Read 只列文件，不摆输出）+ 回答。
+    await expect(panel.getByTestId("transcript-user")).toContainText("Inspect routes");
+    await expect(panel.locator(".step-tool").first()).toContainText("routes.ts");
     await expect(panel).toContainText("Scan complete");
 
     // A graph click selects the same subagent and switches to Sessions.
@@ -5239,7 +5238,7 @@ test("dynamic workflow 面板:显示本会话的 run、agent graph 和 subagent"
     await panel.getByTestId("workflows-graph-node").filter({ hasText: "Alpha" }).click();
     await expect(panel.getByTestId("workflows-tabs-sessions")).toHaveAttribute("aria-selected", "true");
     await expect(agentSelect).toContainText("Alpha");
-    await expect(panel).toContainText("route table");
+    await expect(panel.getByTestId("transcript-user")).toContainText("Inspect routes");
 
     // A run-record refresh with no agents must not blank the declared graph:
     // nodes stay visible and click back to Sessions once agents return.

@@ -14,6 +14,7 @@ import type {
   ModelKey,
   ModelOption,
   Project,
+  PreCompactionHistory,
   PromptInput,
   RestoredDraft,
   RestoredQueue,
@@ -90,7 +91,7 @@ import { readSubagentRecord } from "../tsp/subagent-file.ts";
 import { SubagentRevivalWatch } from "../tsp/subagent-revival-watch.ts";
 import { WorkflowWatch } from "../workflows/workflow-watch.ts";
 import { HubDriver } from "./tsp-hub-driver.ts";
-import type { AnswerTarget, RewindTarget } from "../tsp/session-tree-file.ts";
+import type { AnswerTarget, LeafOverride, RewindTarget } from "../tsp/session-tree-file.ts";
 import { initialMachineState, transition, type MachineInput, type MachineState } from "./task-machine.ts";
 import { pathKey, SessionFileTakenError, type TaskRecord } from "./task-registry.ts";
 import { WorkspaceDirs } from "./workspace-dirs.ts";
@@ -1642,6 +1643,16 @@ export class TspRunner {
 
   getSessionTree(): Promise<SessionTreeView> {
     return this.#tree.getSessionTree();
+  }
+
+  /** 压缩前历史（主聊天区在压缩点上方补出被压缩掉的用户消息和回复）。 */
+  getPreCompactionHistory(): Promise<PreCompactionHistory> {
+    return this.#tree.getPreCompactionHistory();
+  }
+
+  /** 页内 `/tree` 回溯后、文件还没写新条目时的叶子位置（项目会话图用它算活跃路径）。 */
+  leafOverride(): { file: string; override: LeafOverride } | null {
+    return this.#tree.leafOverrideForFile();
   }
 
   prepareFork(entryId: string | null, mode: ForkMode): Promise<{ sourceFile: string; point: ForkPoint }> {

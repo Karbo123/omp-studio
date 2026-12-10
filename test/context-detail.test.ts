@@ -1,7 +1,7 @@
 // omp /context 分类视图的解析：分类里有多条时读 `…/entries` 列表，一类只有一条时读根下的文字。
 import { describe, expect, it } from "vitest";
 import { applyMessage, createDocument } from "../src/shared/tsp/document.ts";
-import { findContextCategory, hasContextViewer } from "../src/shared/tsp/context-report.ts";
+import { findContextCategory, findContextEntry, hasContextViewer } from "../src/shared/tsp/context-report.ts";
 import type { TspFrame, TspNode } from "../src/shared/tsp/tsp.generated.ts";
 
 type Node = TspNode & { id: string; k: string; p?: Record<string, unknown>; c?: readonly string[] };
@@ -77,5 +77,53 @@ describe("findContextCategory", () => {
     ]);
     expect(findContextCategory(doc)?.entries).toEqual([]);
     expect(findContextCategory(doc)?.back).toBeNull();
+  });
+
+  it("整行挂着 dblclick = open-entry 时带上 open 句柄；只有标题没有预览时也标 truncated", () => {
+    const doc = openContextViewer([
+      node("o/entries", "list", {}, ["content"]),
+      node("content", "row", {}, ["content/list"]),
+      node("content/list", "col", {}, ["e1"]),
+      node("e1", "col", { actions: { click: "select-entry", dblclick: "open-entry" } }, ["e1/head", "e1/hint"]),
+      node("e1/head", "text", { spans: [{ t: "[System Block 1] 3,623 tokens" }] }),
+      node("e1/hint", "text", { text: "View Content" }),
+      node("o/back", "button", { role: "omp.btn", text: "Back", actions: { click: "back" } }),
+      node("o/close", "button", { role: "omp.btn", text: "Close", actions: { click: "close" } }),
+    ]);
+    expect(findContextCategory(doc)?.entries).toEqual([
+      {
+        label: "System Block 1",
+        text: "[System Block 1] 3,623 tokens",
+        truncated: true,
+        open: { id: "e1", act: "open-entry" },
+      },
+    ]);
+  });
+});
+
+describe("findContextEntry", () => {
+  it("单条视图读 entry-<id> 下的全部文字，按钮文案不算正文", () => {
+    const doc = openContextViewer([
+      node("o/entry-42", "col", {}, ["o/entry-42/head", "o/entry-42/meta", "o/entry-42/body", "o/entry-42/copy"]),
+      node("o/entry-42/head", "text", { spans: [{ t: "[System Block 1] 3,623 tokens" }] }),
+      node("o/entry-42/meta", "text", { dim: true, spans: [{ t: "  dim · 3,623 tokens" }] }),
+      node("o/entry-42/body", "text", { spans: [{ t: "  line one\n  line two" }] }),
+      node("o/entry-42/copy", "button", { role: "omp.btn", text: "Copy", actions: { click: "copy" } }),
+      node("o/back", "button", { role: "omp.btn", text: "Back", actions: { click: "back" } }),
+      node("o/close", "button", { role: "omp.btn", text: "Close", actions: { click: "close" } }),
+    ]);
+    const view = findContextEntry(doc);
+    expect(view?.text).toBe("[System Block 1] 3,623 tokens\ndim · 3,623 tokens\nline one\nline two");
+    expect(view?.label).toBe("System Block 1");
+    expect(view?.back).toEqual({ id: "o/back", act: "back" });
+    expect(view?.close).toEqual({ id: "o/close", act: "close" });
+  });
+
+  it("不在单条视图时为 null", () => {
+    const doc = openContextViewer([
+      node("o/header", "text", { spans: [{ t: "used 8.2K" }] }),
+      node("o/close", "button", { role: "omp.btn", text: "Close", actions: { click: "close" } }),
+    ]);
+    expect(findContextEntry(doc)).toBeNull();
   });
 });

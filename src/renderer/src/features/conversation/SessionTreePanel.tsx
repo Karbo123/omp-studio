@@ -17,6 +17,7 @@ import { Menu, anchorBelowEnd, type MenuAnchor, type MenuEntry } from "../../ui/
 import { branchToNodeAt, forkFromNode } from "./fork-actions.ts";
 import { closeSessionTree, takeSessionTreeFocus, useSessionTreeOpen } from "./session-tree-store.ts";
 import { focusIndexFromEnd } from "./tree-focus.ts";
+import { requestMessageFocus } from "./focus-message.ts";
 import { copyText } from "../session-info/session-info-actions.ts";
 import "./session-tree.css";
 
@@ -102,6 +103,15 @@ function TreeDialog({ taskId, open, onExited }: { taskId: TaskId; open: boolean;
             ? t("tree.imageOnly")
             : node.text,
     );
+
+  /** 纯视图定位：不回溯、不写会话文件，只把主聊天滚到这条消息并闪一下。 */
+  const jump = (node: SessionTreeNode) => {
+    const text = node.fullText ?? node.text;
+    if (text.trim() === "") return;
+    closeSessionTree();
+    // AI Output 可能由多段正常文本合并而成；用第一段定位到对应的回答卡片。
+    requestMessageFocus(taskId, node.kind === "assistant" ? (text.split("\n\n")[0] ?? text) : text);
+  };
 
   const pick = (node: SessionTreeNode, include = true) => {
     if (busy || !actionable(node)) return;
@@ -226,6 +236,14 @@ function TreeDialog({ taskId, open, onExited }: { taskId: TaskId; open: boolean;
         testId: "session-tree-rewind-exclude",
         disabledReason: actionableNode ? (busy ? t("tree.rewindBusy") : undefined) : t("tree.rewindUserOnly"),
         onSelect: () => pick(node, false),
+      },
+      {
+        id: "jump",
+        label: t("tree.jumpToMessage"),
+        note: t("tree.menuJumpNote"),
+        testId: "session-tree-jump",
+        disabledReason: actionableNode ? undefined : t("tree.rewindUserOnly"),
+        onSelect: () => jump(node),
       },
       { kind: "separator", id: "sep-rewind" },
       {

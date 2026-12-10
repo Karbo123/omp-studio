@@ -1,10 +1,11 @@
 // 斜杠菜单的状态和按键（Composer 和 DraftComposer 共用）：↑↓ 选，Tab 补全，Enter 只在候选是前缀匹配且还没输完整命令名时补全，Esc 收起。
 // 只是"包含"匹配（/tree 命中别名 worktree 的 /wt）时 Enter 照常发送，交给斜杠命令守卫，不能悄悄换成别的命令。
 // text / caret 是输入框里显示的文本和光标（和 `@` 文件菜单同一套坐标）；哪些词算命令词见 slash-match.ts。
-import { useState, type KeyboardEvent, type RefObject } from "react";
+import { useEffect, useState, useSyncExternalStore, type KeyboardEvent, type RefObject } from "react";
 import type { AvailableSlashCommand } from "../../../../shared/omp-wire/rpc-wire.generated.ts";
 import { primaryMod } from "../../app/platform-keys.ts";
 import { applySlashCompletion, isPrefixMatch, matchSlashToken, slashToken, type SlashToken } from "./slash-match.ts";
+import { getSlashUsageSnapshot, registerSlashCommands, subscribeSlashUsage } from "./slash-usage.ts";
 
 export interface SlashMenu {
   open: boolean;
@@ -31,11 +32,17 @@ export function useSlashMenu(
 ): SlashMenu {
   const [index, setIndex] = useState(0);
   const [closedFor, setClosedFor] = useState<string | null>(null);
+  // 频率表变了（提交成功后记录）就重排：快照是模块缓存里的同一个对象，只在记录时换新。
+  const usage = useSyncExternalStore(subscribeSlashUsage, getSlashUsageSnapshot);
+  // 菜单见过完整命令表（含别名）后，提交时敲别名也能记到规范 command.name 上（slash-usage.ts）。
+  useEffect(() => {
+    registerSlashCommands(commands);
+  }, [commands]);
   const token = enabled && commands.length > 0 ? slashToken(text, Math.min(caret, text.length)) : null;
   const typed = token === null ? null : text.slice(token.start, token.end);
   const tokenKey = token === null ? null : `${token.start}:${typed}`;
   const live = token !== null && closedFor !== tokenKey;
-  const matches = live ? matchSlashToken(commands, token) : [];
+  const matches = live ? matchSlashToken(commands, token, usage) : [];
   // 正文里的 `/词` 可能只是路径（`/usr/bin`）：没有匹配的 skill 时不开菜单。
   const open = live && (!token.inline || matches.length > 0);
   const active = Math.min(index, Math.max(matches.length - 1, 0));

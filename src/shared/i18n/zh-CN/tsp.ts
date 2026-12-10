@@ -22,4 +22,9 @@ export const tsp = {
   findPrev: "上一个",
   findNext: "下一个",
   findClose: "关闭查找",
+  /** 压缩前历史：对话列最前面的历史区、压缩点分隔条和分支摘要。 */
+  preCompactionBanner: "以下为压缩前历史，仅供查看",
+  preCompactionPoint: "压缩点 · 压缩前 {tokens} token",
+  preCompactionPointBare: "压缩点",
+  preCompactionBranchSummary: "分支摘要",
 } satisfies Record<string, MessageEntry>;

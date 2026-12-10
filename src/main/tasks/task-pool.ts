@@ -11,6 +11,7 @@ import type {
   ModelOption,
   Project,
   ProjectId,
+  PreCompactionHistory,
   PromptInput,
   RestoredDraft,
   RestoredQueue,
@@ -40,6 +41,7 @@ import { looksLikeConsoleTitle, stripIconGlyphs } from "../../shared/ui/clean-ti
 import { readSessionHead } from "../history/session-index.ts";
 import { log } from "../log/log.ts";
 import { TspRunner, type NewTaskDefaults, type TspRunnerHost, type TspSessionDeps } from "./tsp-runner.ts";
+import type { LeafOverride } from "../tsp/session-tree-file.ts";
 import { pathKey, type TaskRecord, type TaskRegistry } from "./task-registry.ts";
 import { taskCommandText, type TaskCommand } from "../../shared/omp-output/index.ts";
 import { isMissingFileError, sessionFileMissing } from "./session-file-missing.ts";
@@ -308,6 +310,19 @@ export class TaskPool {
       archived,
       leftSessionFiles: leftSessionFiles ?? [],
     }));
+  }
+
+  /**
+   * 各任务在内存里移动过的叶子位置，按会话文件路径索引：项目会话图据此算出真实的活跃路径，
+   * 而不是只看文件里最后一个条目（页内 `/tree` 回溯后文件还没写新条目）。
+   */
+  leafOverrides(): Map<string, LeafOverride> {
+    const out = new Map<string, LeafOverride>();
+    for (const runner of this.#runners.values()) {
+      const leaf = runner.leafOverride();
+      if (leaf !== null) out.set(pathKey(leaf.file), leaf.override);
+    }
+    return out;
   }
 
   /**
@@ -677,6 +692,10 @@ export class TaskPool {
 
   getSessionTree(id: TaskId): Promise<SessionTreeView> {
     return this.#runner(id).getSessionTree();
+  }
+
+  getPreCompactionHistory(id: TaskId): Promise<PreCompactionHistory> {
+    return this.#runner(id).getPreCompactionHistory();
   }
 
   /**

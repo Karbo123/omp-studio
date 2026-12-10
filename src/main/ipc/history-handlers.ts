@@ -92,6 +92,7 @@ export const historyHandlers: HandlerGroup<
       sessions,
       links: pool.listSessionLinks(),
       readEntries: readSessionEntries,
+      leafOverrides: pool.leafOverrides(),
     });
   },
 

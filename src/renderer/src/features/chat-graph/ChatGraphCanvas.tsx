@@ -27,9 +27,11 @@ import { useT } from "../../i18n/use-t.ts";
 import { ChatGraphCard } from "./ChatGraphCard.tsx";
 
 const tickSnap = 24;
-const handleRadius = 24;
-/** 端点热区半径（屏幕像素）：大于可见圆点，按下时优先于画布平移。 */
-const handleHitRadius = 16;
+/**
+ * 端点热区半径（屏幕像素）：可见圆点小、热区大。悬停判定和按下判定必须用同一个半径，
+ * 否则 16–24px 这一圈会出现"看着能拖、按下却变成平移"的环带。
+ */
+const handleHitRadius = 18;
 const minZoom = 0.1;
 const maxZoom = 4;
 
@@ -124,10 +126,14 @@ export interface ChatGraphCanvasProps {
   matched: ReadonlySet<string> | null;
   collapsed: ReadonlySet<string>;
   busy: boolean;
+  /** 正在进行的操作文案（"正在分叉…" / "正在摘要…"）；空闲时为 null。 */
+  busyLabel: string | null;
   fitToken: number;
   adjustments: ProjectChatGraphAdjustments;
   sessionTitleOf(sessionId: string): string;
   onAdjust(curveId: string, adjustment: ProjectChatGraphCurveAdjustment): void;
+  /** 拖拽结束（松手）：调用方把当前拖拽偏移落盘。 */
+  onAdjustCommit(): void;
   onFork(node: ProjectChatGraphLayoutNode, include: boolean): void;
   onOpen(node: ProjectChatGraphLayoutNode): void;
   onBranch(node: ProjectChatGraphLayoutNode, include: boolean, summarize: boolean): void;
@@ -232,9 +238,11 @@ export function ChatGraphCanvas(props: ChatGraphCanvasProps) {
     const onKey = (event: KeyboardEvent) => {
       if (event.key !== "Escape") return;
       const target = event.target;
-      if (target instanceof Element && target.closest(".chat-graph-card") !== null) return;
+      // 卡片里的输入框自己处理 Esc（取消编辑标签），别抢。
+      if (target instanceof Element && target.closest("input, textarea, [contenteditable='true']") !== null) return;
       event.preventDefault();
       event.stopImmediatePropagation();
+      // 焦点在卡片里时，Esc 先取消卡片选中，而不是直接关掉整个弹窗。
       if (selectedTick !== null) setSelectedTick(null);
       else setSelectedCurve(null);
     };
@@ -242,24 +250,28 @@ export function ChatGraphCanvas(props: ChatGraphCanvasProps) {
     return () => window.removeEventListener("keydown", onKey, true);
   }, [selectedCurve, selectedTick]);
 
+  const layoutCurves = props.layout.curves;
+  const { onAdjust, onAdjustCommit } = props;
   useEffect(() => {
     if (handleDrag === null) return;
     const onMove = (event: PointerEvent) => {
-      const curve = props.layout.curves.find((item) => item.id === handleDrag.curveId);
+      const curve = layoutCurves.find((item) => item.id === handleDrag.curveId);
       if (curve === undefined) return;
       const dx = (event.clientX - handleDrag.clientX) / viewport.zoom;
       const dy = (event.clientY - handleDrag.clientY) / viewport.zoom;
       const base = handleDrag.base;
       if (handleDrag.end === "end") {
-        props.onAdjust(curve.id, { ...base, endDx: (base.endDx ?? 0) + dx, endDy: (base.endDy ?? 0) + dy });
+        onAdjust(curve.id, { ...base, endDx: (base.endDx ?? 0) + dx, endDy: (base.endDy ?? 0) + dy });
       } else if (curve.parentCurveId === null) {
-        props.onAdjust(curve.id, { ...base, startDx: (base.startDx ?? 0) + dx, startDy: (base.startDy ?? 0) + dy });
+        onAdjust(curve.id, { ...base, startDx: (base.startDx ?? 0) + dx, startDy: (base.startDy ?? 0) + dy });
       } else {
         // 子曲线起点必须留在父曲线锚点上：拖首端改为反向调整终点跨度。
-        props.onAdjust(curve.id, { ...base, endDx: (base.endDx ?? 0) - dx });
+        onAdjust(curve.id, { ...base, endDx: (base.endDx ?? 0) - dx });
       }
     };
+    // 拖拽过程中只改内存里的视图状态，松手才落盘（每帧写 localStorage 会拖慢拖动）。
     const onUp = () => {
+      onAdjustCommit();
       setHandleDrag(null);
       setDragging(false);
     };
@@ -271,7 +283,7 @@ export function ChatGraphCanvas(props: ChatGraphCanvasProps) {
       window.removeEventListener("pointerup", onUp);
       window.removeEventListener("pointercancel", onUp);
     };
-  }, [handleDrag, props, viewport.zoom]);
+  }, [handleDrag, layoutCurves, onAdjust, onAdjustCommit, viewport.zoom]);
 
   const screenOf = useCallback(
     (point: ProjectChatGraphPoint): ProjectChatGraphPoint => ({
@@ -338,7 +350,7 @@ export function ChatGraphCanvas(props: ChatGraphCanvasProps) {
     const rect = container.current?.getBoundingClientRect();
     if (rect === undefined) return;
     let nextHandle: { curveId: string; end: "start" | "end" } | null = null;
-    let bestHandle = handleRadius / viewport.zoom;
+    let bestHandle = handleHitRadius / viewport.zoom;
     for (const curve of props.layout.curves) {
       for (const end of ["start", "end"] as const) {
         const point = end === "start" ? curve.p0 : curve.p1;
@@ -418,7 +430,7 @@ export function ChatGraphCanvas(props: ChatGraphCanvasProps) {
     const centerIndex = anchorKey === null ? -1 : selected.ticks.findIndex((tick) => tick.nodeKey === anchorKey);
     return selected.ticks.flatMap((tick, index) => {
       const node = nodeByKey.get(tick.nodeKey);
-      const always = tick.nodeKey === selectedTick || node?.label !== null || props.matched?.has(tick.nodeKey) === true;
+      const always = tick.nodeKey === selectedTick || node?.label != null || props.matched?.has(tick.nodeKey) === true;
       // 鼠标没停在选中曲线上时，不显示普通刻度；标签 / 搜索命中 / 已锁定刻度仍常驻。
       if (centerIndex < 0 && !always) return [];
       const envelope = centerIndex < 0 ? 0 : projectGraphTickEnvelope(Math.abs(index - centerIndex), 8);
@@ -484,6 +496,48 @@ export function ChatGraphCanvas(props: ChatGraphCanvasProps) {
     }
     return { left: best.left, top: best.top, width };
   }, [activeNode, activeTick, cardHeight, props.layout.curves, screenOf, size.height, size.width]);
+
+  // 标题在渲染层再避让一次：布局用的是估算宽度，实际 measureText 会随缩放变宽变窄。
+  // 激活分支优先；撞了先翻到曲线另一侧，两侧都撞才隐藏，绝不压到别的标题上。
+  const titlePlacement = useMemo(() => {
+    const boxes: { left: number; right: number; top: number; bottom: number }[] = [];
+    const placement = new Map<string, { above: boolean; hidden: boolean }>();
+    const fontSize = titleScreenFontSize(viewport.zoom);
+    const order = [...props.layout.curves].sort((a, b) => Number(b.active) - Number(a.active) || a.lane - b.lane);
+    const boxOf = (curve: (typeof order)[number], above: boolean, width: number) => {
+      const left = curve.titleStartX * viewport.zoom + viewport.x;
+      const top = (curve.p1.y + (above ? -10 : 10)) * viewport.zoom + viewport.y - (above ? fontSize : 0);
+      return { left, right: left + width, top, bottom: top + fontSize + 2 };
+    };
+    const collides = (box: { left: number; right: number; top: number; bottom: number }) =>
+      boxes.some(
+        (other) => box.left < other.right && box.right > other.left && box.top < other.bottom && box.bottom > other.top,
+      );
+    for (const curve of order) {
+      const display = curve.titleHidden
+        ? ""
+        : truncateTitle(curve.titleFull, curve.titleMaxWidth * viewport.zoom, fontSize);
+      if (display === "") {
+        placement.set(curve.id, { above: curve.titleAbove, hidden: true });
+        continue;
+      }
+      const width = measureTitleWidth(display, fontSize);
+      const primary = boxOf(curve, curve.titleAbove, width);
+      if (!collides(primary)) {
+        boxes.push(primary);
+        placement.set(curve.id, { above: curve.titleAbove, hidden: false });
+        continue;
+      }
+      const flipped = boxOf(curve, !curve.titleAbove, width);
+      if (!collides(flipped)) {
+        boxes.push(flipped);
+        placement.set(curve.id, { above: !curve.titleAbove, hidden: false });
+        continue;
+      }
+      placement.set(curve.id, { above: curve.titleAbove, hidden: true });
+    }
+    return placement;
+  }, [props.layout.curves, viewport.x, viewport.y, viewport.zoom]);
 
   const dotStyle: CSSProperties = {
     backgroundImage: "radial-gradient(circle, var(--border) 1px, transparent 1px)",
@@ -568,7 +622,8 @@ export function ChatGraphCanvas(props: ChatGraphCanvasProps) {
                   />
                 ))}
                 {(() => {
-                  if (curve.titleHidden) return null;
+                  const placed = titlePlacement.get(curve.id);
+                  if (placed === undefined || placed.hidden) return null;
                   const screenFontSize = titleScreenFontSize(viewport.zoom);
                   const displayTitle = truncateTitle(
                     curve.titleFull,
@@ -577,14 +632,14 @@ export function ChatGraphCanvas(props: ChatGraphCanvasProps) {
                   );
                   if (displayTitle === "") return null;
                   const gap = 7 + (selectedCurve === curve.id ? 6 : 0);
-                  const titleY = curve.p1.y + (curve.titleAbove ? -gap : gap) / viewport.zoom;
+                  const titleY = curve.p1.y + (placed.above ? -gap : gap) / viewport.zoom;
                   return (
                     <text
                       className="chat-graph-session-title"
                       x={curve.titleStartX}
                       y={titleY}
                       fontSize={screenFontSize / viewport.zoom}
-                      dominantBaseline={curve.titleAbove ? "text-after-edge" : "text-before-edge"}
+                      dominantBaseline={placed.above ? "text-after-edge" : "text-before-edge"}
                       fill={sessionColor(curve.colorHue)}
                       stroke="var(--bg-sunken)"
                       strokeWidth={3 / viewport.zoom}
@@ -607,6 +662,8 @@ export function ChatGraphCanvas(props: ChatGraphCanvasProps) {
                   const above = curve.titleAbove ? index % 2 === 1 : index % 2 === 0;
                   const labelY = tick.point.y + (above ? -12 : 12) / viewport.zoom;
                   const label = node.label.length > 14 ? `${node.label.slice(0, 13)}…` : node.label;
+                  // 热区覆盖整段标签文字（文字以刻度右侧 3px 为中心居中），不再只有中间 28px 能点。
+                  const labelHitWidth = Math.max(28, measureTitleWidth(label, 10) + 10) / viewport.zoom;
                   return (
                     <g
                       key={`label-${tick.nodeKey}`}
@@ -651,9 +708,9 @@ export function ChatGraphCanvas(props: ChatGraphCanvasProps) {
                         {label}
                       </text>
                       <rect
-                        x={tick.point.x - 14 / viewport.zoom}
+                        x={tick.point.x + 3 / viewport.zoom - labelHitWidth / 2}
                         y={Math.min(tick.point.y, labelY) - 8 / viewport.zoom}
-                        width={28 / viewport.zoom}
+                        width={labelHitWidth}
                         height={Math.abs(labelY - tick.point.y) + 16 / viewport.zoom}
                         fill="transparent"
                         pointerEvents="all"
@@ -845,6 +902,7 @@ export function ChatGraphCanvas(props: ChatGraphCanvasProps) {
             sessionTitle={props.sessionTitleOf(activeNode.sessionId)}
             selected={selectedTick === activeNode.nodeKey}
             busy={props.busy}
+            busyLabel={props.busyLabel}
             collapsed={props.collapsed.has(activeNode.nodeKey)}
             onClose={() => setSelectedTick(null)}
             onHover={setCardHovered}

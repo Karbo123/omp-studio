@@ -18,7 +18,7 @@ import type {
   TokenUsage,
 } from "./omp-wire/rpc-wire.generated.ts";
 import type { ThemePreference } from "./themes.ts";
-import type { WorkflowRunView } from "./workflows.ts";
+import type { WorkflowRunView, WorkflowTriggerSettings } from "./workflows.ts";
 import type {
   DraftGitInfo,
   GitCommitMessageResult,
@@ -262,6 +262,8 @@ export interface StudioSettings {
   copyOnSelect: boolean;
   /** 折叠着的工具卡只画标题行，不画 omp 给的输出预览（点开看全部）。默认关（issue #8）。 */
   toolHeadsOnly: boolean;
+  /** 主聊天区显示压缩前的历史（被压缩掉的用户消息和 AI 回复）。默认开。 */
+  showPreCompactionHistory: boolean;
   /** 连续的工具调用合成一组（组头 + 跑完收起，点开看每张卡）。默认开（2026-11-09，issue #9）。 */
   groupToolCalls: boolean;
   /** 内置终端起哪个 shell（可执行文件的绝对路径）；null = 自动（Windows 先 pwsh 再 Windows PowerShell，其他平台 $SHELL）。只影响 studio 的终端，omp 的 bash 工具不受影响。 */
@@ -620,6 +622,25 @@ export type SessionTreeNodeKind = "user" | "assistant" | "compaction" | "branch_
 /** getSessionTree 的结果：先序展开的用户消息节点；会话里还没有用户消息时 nodes 为空。 */
 export interface SessionTreeView {
   nodes: SessionTreeNode[];
+}
+
+/** 压缩前历史里的一条：用户消息、AI 回复、压缩分隔点或分支摘要。 */
+export interface PreCompactionNode {
+  entryId: string;
+  kind: SessionTreeNodeKind;
+  /** 用户 / AI 的正文；压缩点、分支摘要里是摘要原文（可能为空）。 */
+  text: string;
+  timestamp: number | null;
+  /** compaction：压缩前的 token 数。 */
+  tokensBefore?: number;
+}
+
+/**
+ * getPreCompactionHistory 的结果：当前分支上最后一次压缩之前的历史。
+ * 只读会话文件（不拉起进程）；没压缩过、文件缺失或损坏时 nodes 为空。
+ */
+export interface PreCompactionHistory {
+  nodes: PreCompactionNode[];
 }
 
 /**
@@ -1542,6 +1563,13 @@ export interface StudioInvokeApi {
   labelTreeEntry(taskId: TaskId, entryId: string, label: string | null): Promise<void>;
   /** 会话里的用户消息树：只读会话文件（不拉起进程，还没有会话文件时 nodes 为空）。 */
   getSessionTree(taskId: TaskId): Promise<SessionTreeView>;
+  /** 主聊天区显示压缩前历史：默认开，存进设置（全局，不是每个任务）。 */
+  setShowPreCompactionHistory(on: boolean): Promise<void>;
+  /**
+   * 当前分支上最后一次压缩之前的历史：用户消息、AI 回复、压缩分隔点和分支摘要。
+   * 只读会话文件；没压缩过、文件缺失或损坏时 nodes 为空。
+   */
+  getPreCompactionHistory(taskId: TaskId): Promise<PreCompactionHistory>;
   /**
    * 这个任务的项目装了 omp-dynamic-workflows 插件吗（用户范围或项目范围）：只读 omp 的插件登记文件，不拉起进程、不调 CLI。
    * 右上角的 workflow 面板入口只在装了以后出现，没装时面板永远是空的。
@@ -1552,6 +1580,16 @@ export interface StudioInvokeApi {
    * 没有、进程已退出或会话不匹配时为 null。面板里的「Web 控制台」按钮只在有地址时出现。
    */
   getWorkflowWebConsole(taskId: TaskId): Promise<string | null>;
+  /**
+   * 这个任务的 workflow 触发设置（与插件共用 `~/.omp/workflows/settings.json`，项目覆盖文件存在时合并）。
+   * 文件缺失 / 损坏时返回默认值（自动触发开、模式 keyword、触发词 workflow）。
+   */
+  getWorkflowSettings(taskId: TaskId): Promise<WorkflowTriggerSettings>;
+  /**
+   * 保存触发设置：合并进全局文件（未知字段原样保留），已存在的项目覆盖文件同样改写；
+   * 返回保存后实际生效的设置。保存后插件的下一次输入 / 回合立即读取新值，无需重启会话。
+   */
+  saveWorkflowSettings(taskId: TaskId, patch: Partial<WorkflowTriggerSettings>): Promise<WorkflowTriggerSettings>;
   /**
    * 从一条用户消息分叉出新任务，同项目、同工作目录（worktree 任务的分叉共用同一个 worktree）。
    * `entryId` 是会话条目 id（会话树面板的节点 `SessionTreeNode.entryId`），null 表示当前分支最后一条用户消息。
@@ -2097,8 +2135,12 @@ export const invokeNames = {
   listDirectory: true,
   listProjectFiles: true,
   getSessionTree: true,
+  setShowPreCompactionHistory: true,
+  getPreCompactionHistory: true,
   workflowsAvailable: true,
   getWorkflowWebConsole: true,
+  getWorkflowSettings: true,
+  saveWorkflowSettings: true,
   forkTask: true,
   getProjectChatGraph: true,
   forkSession: true,

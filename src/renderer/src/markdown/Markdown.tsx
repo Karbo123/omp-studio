@@ -4,7 +4,7 @@ import { memo, useEffect, useMemo, useRef, useSyncExternalStore, type ReactNode 
 import type Katex from "katex";
 import type { TFunction } from "../../../shared/i18n/index.ts";
 import type { TaskId } from "../../../shared/ipc.ts";
-import { findPathCandidates } from "../../../shared/path-links.ts";
+import { findPathCandidates, findWholePathCandidate } from "../../../shared/path-links.ts";
 import { useT } from "../i18n/use-t.ts";
 import { reportError } from "../ui/errors.ts";
 import { CodeBlock } from "./CodeBlock.tsx";
@@ -100,7 +100,7 @@ function createContext(
       pathTaskId === undefined
         ? undefined
         : (text) =>
-            findPathCandidates(text).length === 0 ? (
+            findWholePathCandidate(text) === null && findPathCandidates(text).length === 0 ? (
               <code className="md-code-inline">{text}</code>
             ) : (
               <code className="md-code-inline">

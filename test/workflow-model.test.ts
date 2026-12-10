@@ -1,10 +1,20 @@
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { describe, expect, it } from "vitest";
+import { readWorkflowSettings, writeWorkflowSettings } from "../src/main/workflows/workflow-settings.ts";
 import { WorkflowWatch, workflowProjectKey, workflowRunsDirs } from "../src/main/workflows/workflow-watch.ts";
-import { workflowRunSessionId, workflowRunView, type WorkflowRunView } from "../src/shared/workflows.ts";
+import { buildTurns } from "../src/renderer/src/features/conversation/model.ts";
+import { buildWorkflowTurns } from "../src/renderer/src/features/workflows/workflows-model.ts";
+import type { AgentMessage } from "../src/shared/omp-wire/rpc-wire.generated.ts";
+import {
+  workflowRunSessionId,
+  workflowRunView,
+  type WorkflowAgentView,
+  type WorkflowHistoryEntry,
+  type WorkflowRunView,
+} from "../src/shared/workflows.ts";
 
 const run = {
   runId: "run-1",
@@ -71,6 +81,9 @@ describe("workflow run records", () => {
               kind: "text",
               text: "Inspect routes",
               toolName: null,
+              toolCallId: null,
+              arguments: null,
+              details: null,
               path: null,
               diff: null,
               isError: false,
@@ -81,6 +94,9 @@ describe("workflow run records", () => {
               kind: "toolCall",
               text: '{"path":"routes.ts"}',
               toolName: "read",
+              toolCallId: null,
+              arguments: null,
+              details: null,
               path: null,
               diff: null,
               isError: false,
@@ -91,6 +107,9 @@ describe("workflow run records", () => {
               kind: "toolResult",
               text: "route table",
               toolName: "read",
+              toolCallId: null,
+              arguments: null,
+              details: null,
               path: null,
               diff: null,
               isError: false,
@@ -101,6 +120,9 @@ describe("workflow run records", () => {
               kind: "text",
               text: "Done",
               toolName: null,
+              toolCallId: null,
+              arguments: null,
+              details: null,
               path: null,
               diff: null,
               isError: false,
@@ -184,6 +206,234 @@ describe("workflow run records", () => {
       ).toEqual([`C:/home/.omp/workflows/projects/${key}/runs`, `C:/home/.pi/workflows/projects/${key}/runs`]);
     } finally {
       if (previous !== undefined) process.env["PI_CODING_AGENT_DIR"] = previous;
+    }
+  });
+});
+
+const entry = (overrides: Partial<WorkflowHistoryEntry>): WorkflowHistoryEntry => ({
+  role: "assistant",
+  kind: "text",
+  text: "",
+  toolName: null,
+  toolCallId: null,
+  arguments: null,
+  details: null,
+  path: null,
+  diff: null,
+  isError: false,
+  timestamp: null,
+  ...overrides,
+});
+
+const agent = (overrides: Partial<WorkflowAgentView>): WorkflowAgentView => ({
+  id: 1,
+  label: "agent",
+  phase: null,
+  graphId: null,
+  prompt: "",
+  status: "done",
+  model: null,
+  tokens: null,
+  startedAt: null,
+  endedAt: null,
+  error: null,
+  resultPreview: null,
+  history: [],
+  ...overrides,
+});
+
+describe("workflow transcript turns", () => {
+  it("dedupes the prompt, maps thinking, pairs a call with its result and keeps the final answer", () => {
+    const turns = buildWorkflowTurns(
+      agent({
+        prompt: "Audit the repo",
+        history: [
+          entry({ role: "user", kind: "text", text: "Audit the repo" }),
+          entry({ kind: "thinking", text: "plan" }),
+          entry({ kind: "text", text: "Looking at routes" }),
+          entry({
+            kind: "toolCall",
+            toolName: "read",
+            toolCallId: "c1",
+            arguments: { path: "routes.ts" },
+            text: '{"path":"routes.ts"}',
+          }),
+          entry({ role: "tool", kind: "toolResult", toolName: "read", toolCallId: "c1", text: "route table" }),
+          entry({ kind: "text", text: "Scan complete" }),
+        ],
+      }),
+    );
+
+    expect(turns).toHaveLength(1);
+    expect(turns[0]?.user).toEqual({ kind: "user", text: "Audit the repo" });
+    expect(turns[0]?.steps).toEqual([
+      { kind: "thinking", key: "wf:1", text: "plan" },
+      { kind: "narration", key: "wf:2", text: "Looking at routes" },
+      {
+        kind: "tool",
+        key: "wf:3",
+        name: "read",
+        intent: null,
+        args: { path: "routes.ts" },
+        status: "done",
+        output: "route table",
+        result: { content: [{ type: "text", text: "route table" }], details: {} },
+      },
+    ]);
+    expect(turns[0]?.answer).toBe("Scan complete");
+  });
+
+  it("pairs old records by adjacent tool name and parses the JSON arguments", () => {
+    const turns = buildWorkflowTurns(
+      agent({
+        prompt: "Change it",
+        history: [
+          entry({ kind: "toolCall", toolName: "edit", text: '{"path":"a.ts","old":"a","new":"b"}' }),
+          entry({ role: "tool", kind: "toolResult", toolName: "edit", text: "ok", diff: "@@ -1 +1 @@" }),
+          entry({ kind: "text", text: "Done" }),
+        ],
+      }),
+    );
+
+    expect(turns[0]?.steps).toEqual([
+      {
+        kind: "tool",
+        key: "wf:0",
+        name: "edit",
+        intent: null,
+        args: { path: "a.ts", old: "a", new: "b" },
+        status: "done",
+        output: "ok",
+        result: { content: [{ type: "text", text: "ok" }], details: { diff: "@@ -1 +1 @@" } },
+      },
+    ]);
+    expect(turns[0]?.answer).toBe("Done");
+  });
+
+  it("keeps failed results and standalone errors visible as error steps", () => {
+    const turns = buildWorkflowTurns(
+      agent({
+        prompt: "Try it",
+        status: "error",
+        history: [
+          entry({ kind: "toolCall", toolName: "bash", text: '{"command":"false"}' }),
+          entry({ role: "tool", kind: "error", toolName: "bash", text: "exit 1", isError: true }),
+          entry({ kind: "error", text: "model failed", isError: true }),
+        ],
+      }),
+    );
+
+    expect(turns[0]?.steps).toEqual([
+      {
+        kind: "tool",
+        key: "wf:0",
+        name: "bash",
+        intent: null,
+        args: { command: "false" },
+        status: "error",
+        output: "exit 1",
+        result: { content: [{ type: "text", text: "exit 1" }], details: {} },
+      },
+      {
+        kind: "tool",
+        key: "wf:2",
+        name: "error",
+        intent: null,
+        args: null,
+        status: "error",
+        output: "model failed",
+        result: undefined,
+      },
+    ]);
+  });
+
+  it("falls back to resultPreview when the compacted history has no final text", () => {
+    const turns = buildWorkflowTurns(agent({ prompt: "Do it", resultPreview: "partial summary" }));
+    expect(turns).toHaveLength(1);
+    expect(turns[0]?.answer).toBe("partial summary");
+  });
+});
+
+describe("conversation turns keep the user input", () => {
+  it("stores a normal user message and a bash execution on the turn", () => {
+    const user = buildTurns(
+      [{ role: "user", content: [{ type: "text", text: "hello" }], timestamp: 1 }] as unknown as AgentMessage[],
+      false,
+    );
+    expect(user[0]?.user).toEqual({ kind: "user", text: "hello" });
+
+    const bash = buildTurns(
+      [
+        {
+          role: "bashExecution",
+          command: "ls -la",
+          output: "a.ts",
+          cancelled: false,
+          truncated: false,
+          timestamp: 2,
+        },
+      ] as unknown as AgentMessage[],
+      false,
+    );
+    expect(bash[0]?.user).toEqual({ kind: "bash", text: "!ls -la", command: "ls -la", output: "a.ts" });
+  });
+});
+
+describe("workflow trigger settings", () => {
+  it("merges the project override and rewrites both files without dropping unknown fields", async () => {
+    const root = await mkdtemp(join(tmpdir(), "studio-workflow-settings-"));
+    try {
+      const cwd = join(root, "project");
+      const home = join(root, "home");
+      const globalFile = join(home, ".omp", "workflows", "settings.json");
+      const projectFile = join(home, ".omp", "workflows", "projects", workflowProjectKey(cwd), "settings.json");
+      await mkdir(dirname(globalFile), { recursive: true });
+      await mkdir(dirname(projectFile), { recursive: true });
+      await writeFile(
+        globalFile,
+        JSON.stringify({
+          keywordTriggerEnabled: false,
+          triggerMode: "heuristic",
+          heuristicTrigger: { minChars: 40, minActionSignals: 3 },
+          semanticTrigger: { model: "fast/model", threshold: 0.8, timeoutMs: 9000 },
+          keepMe: "global",
+        }),
+        "utf8",
+      );
+      await writeFile(projectFile, JSON.stringify({ triggerMode: "semantic", projectOnly: true }), "utf8");
+
+      expect(await readWorkflowSettings(cwd, home)).toEqual({
+        enabled: false,
+        mode: "semantic",
+        words: ["workflow"],
+        semanticModel: "fast/model",
+        semanticThreshold: 0.8,
+        heuristicMinChars: 40,
+      });
+
+      const saved = await writeWorkflowSettings(
+        cwd,
+        { words: ["audit", "review"], semanticThreshold: 1, heuristicMinChars: 0 },
+        home,
+      );
+      expect(saved.words).toEqual(["audit", "review"]);
+      expect(saved.semanticThreshold).toBe(0.95);
+      expect(saved.heuristicMinChars).toBe(1);
+
+      const global = JSON.parse(await readFile(globalFile, "utf8")) as Record<string, unknown>;
+      expect(global["keepMe"]).toBe("global");
+      expect(global["keywordTriggerWord"]).toBe("audit");
+      expect(global["semanticTrigger"]).toMatchObject({ model: "fast/model", timeoutMs: 9000, threshold: 0.95 });
+      expect(global["heuristicTrigger"]).toMatchObject({ minActionSignals: 3, minChars: 1 });
+
+      const project = JSON.parse(await readFile(projectFile, "utf8")) as Record<string, unknown>;
+      expect(project["projectOnly"]).toBe(true);
+      expect(project["triggerMode"]).toBe("semantic");
+      expect(project["keywordTriggerWords"]).toEqual(["audit", "review"]);
+      expect(project["heuristicTrigger"]).toMatchObject({ minChars: 1 });
+      expect(project["semanticTrigger"]).toMatchObject({ threshold: 0.95 });
+    } finally {
+      await rm(root, { recursive: true, force: true });
     }
   });
 });

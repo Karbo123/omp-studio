@@ -18,6 +18,7 @@ import { reportOmpError } from "../../ui/errors.ts";
 import { Button, Segmented } from "../../ui/controls.tsx";
 import { Popover } from "../../ui/Popover.tsx";
 import { ToggleRow } from "./ToggleRow.tsx";
+import { useSettings } from "../../store/settings-store.ts";
 import { ModeSection } from "./ModeSection.tsx";
 import { runToggleCommand } from "./toggle-actions.ts";
 import { onTogglesMenuRequest } from "./toggle-bus.ts";
@@ -29,6 +30,7 @@ const sessionRows: readonly SessionToggleName[] = ["skillful", "extendedContext"
 
 export function SessionTogglesMenu({ taskId, task }: { taskId: TaskId; task: TaskState }) {
   const t = useT();
+  const settings = useSettings();
   const [open, setOpen] = useState(false);
   const [confirming, setConfirming] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
@@ -173,6 +175,19 @@ export function SessionTogglesMenu({ taskId, task }: { taskId: TaskId; task: Tas
                 }}
               />
             </div>
+            {/* Studio 自己的显示开关（不是 omp 的会话开关）：显示压缩前的历史。默认开。 */}
+            <ToggleRow
+              id="pre-compaction-history"
+              label={t("toggles.preCompactionHistory")}
+              tip={t("toggles.preCompactionHistory.hint")}
+              checked={settings?.showPreCompactionHistory ?? true}
+              session={false}
+              differs={false}
+              busy={false}
+              onChange={(next) => {
+                void window.studio.setShowPreCompactionHistory(next);
+              }}
+            />
             {task.composerMode === null && <ModeSection taskId={taskId} task={task} />}
           </div>
         )}

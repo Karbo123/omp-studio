@@ -4,6 +4,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import type {
   ContextDetail,
   ContextDetailCategory,
+  ContextDetailEntry,
   ContextReport,
   ModelKey,
   TaskState,
@@ -26,8 +27,10 @@ import { errorLines, newErrorLine, warningLines } from "../../shared/tsp/error-l
 import {
   ACTION_CONTEXT_REPORT,
   findContextCategory,
+  findContextEntry,
   findContextReport,
   hasContextViewer,
+  type OmpContextCategoryView,
   type OmpContextReport,
 } from "../../shared/tsp/context-report.ts";
 import { deriveTaskStatus } from "../../shared/tsp/task-status.ts";
@@ -58,6 +61,10 @@ const COMPACT_TIMEOUT_MS = 5 * 60_000;
 const DELETE_TIMEOUT_MS = 10_000;
 const DELETE_POLL_MS = 100;
 const QUIET_SETTLED = "quiet-settled";
+/** 读 /context 分类详情时，逐条拉全文的总预算：超时就把还没拉到的条目留成预览，UI 不会一直转圈。 */
+const DETAIL_BUDGET_MS = 12_000;
+/** 单条全文的上限（字符）：再长就截断并留提示，免得 IPC 和 DOM 被撑爆。 */
+const DETAIL_TEXT_MAX_CHARS = 200_000;
 /** 思考强度循环的最多步数（omp 最多 8 个级别，转满一圈就不会再有新的）。 */
 const MAX_THINKING_CYCLES = 10;
 /**
@@ -278,6 +285,7 @@ export class TspCommands {
       if (opened === null) return null;
       const { session, shown } = opened;
       const categories: ContextDetailCategory[] = [];
+      const deadline = Date.now() + DETAIL_BUDGET_MS;
       if (shown.overview !== null) {
         for (let index = 0; index < shown.report.rows.length; index += 1) {
           const row = shown.report.rows[index];
@@ -285,7 +293,7 @@ export class TspCommands {
           const item = shown.overview.items[index];
           if (item === undefined) continue;
           session.sendEvent({ ev: "activate", sf: shown.sf, id: shown.overview.id, item });
-          let view: Awaited<ReturnType<typeof findContextCategory>>;
+          let view: OmpContextCategoryView | null;
           try {
             view = await this.#host.awaitDocument(
               findContextCategory,
@@ -295,7 +303,8 @@ export class TspCommands {
           } catch {
             break;
           }
-          categories.push({ key: row.key, label: row.label, tokens: row.tokens, entries: view.entries });
+          const entries = await this.#expandContextEntries(session, view, deadline);
+          categories.push({ key: row.key, label: row.label, tokens: row.tokens, entries });
           if (view.back === null) break;
           session.sendEvent({ ev: "action", sf: view.sf, id: view.back.id, act: view.back.act });
           try {
@@ -312,6 +321,70 @@ export class TspCommands {
       await this.#closeContextReport(session, shown);
       return { report: shown.report, categories };
     });
+  }
+
+  /**
+   * 分类视图里被终端高度截断的条目：对每条发 `open-entry` 进单条全文视图读全文，再 Back 回分类视图。
+   * 单条超时 / 失败就保留原预览（仍标 truncated），继续处理其余条目；总预算用完剩下的也保留预览。
+   */
+  async #expandContextEntries(
+    session: TspSession,
+    view: OmpContextCategoryView,
+    deadline: number,
+  ): Promise<ContextDetailEntry[]> {
+    const entries: ContextDetailEntry[] = [];
+    for (const entry of view.entries) {
+      const open = entry.open;
+      if (entry.truncated !== true || open === undefined || Date.now() >= deadline) {
+        entries.push({ label: entry.label, text: entry.text, ...(entry.truncated ? { truncated: true } : {}) });
+        continue;
+      }
+      try {
+        session.sendEvent({ ev: "action", sf: view.sf, id: open.id, act: open.act });
+        const full = await this.#host.awaitDocument(
+          findContextEntry,
+          CONFIRM_TIMEOUT_MS,
+          "omp did not open the context entry",
+        );
+        const clipped = full.text.length > DETAIL_TEXT_MAX_CHARS;
+        entries.push({
+          label: entry.label,
+          text: clipped ? `${full.text.slice(0, DETAIL_TEXT_MAX_CHARS)}\n…` : full.text,
+          ...(clipped ? { truncated: true } : {}),
+        });
+        if (full.back === null) continue;
+        session.sendEvent({ ev: "action", sf: full.sf, id: full.back.id, act: full.back.act });
+        await this.#host.awaitDocument(
+          findContextCategory,
+          CONFIRM_TIMEOUT_MS,
+          "omp did not return to the context category",
+        );
+      } catch {
+        entries.push({ label: entry.label, text: entry.text, truncated: true });
+        await this.#backToCategory(session);
+      }
+    }
+    return entries;
+  }
+
+  /** 单条视图没退回分类视图时尽力退回去：后面的条目还得靠分类视图里的 open-entry。 */
+  async #backToCategory(session: TspSession): Promise<void> {
+    const document = session.document;
+    const category = findContextCategory(document);
+    const entry = category === null ? findContextEntry(document) : null;
+    const back = category?.back ?? entry?.back ?? null;
+    const sf = category?.sf ?? entry?.sf;
+    if (back === null || sf === undefined) return;
+    session.sendEvent({ ev: "action", sf, id: back.id, act: back.act });
+    try {
+      await this.#host.awaitDocument(
+        findContextCategory,
+        CONFIRM_TIMEOUT_MS,
+        "omp did not return to the context category",
+      );
+    } catch {
+      // 退不回去就算了：剩下的条目保留预览，报告最后照常关掉。
+    }
   }
 
   /**

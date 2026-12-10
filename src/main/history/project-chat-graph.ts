@@ -13,7 +13,7 @@ import type {
   TaskId,
 } from "../../shared/ipc.ts";
 import { pathKey } from "../tasks/task-registry.ts";
-import { buildTreeFromEntries, type SessionEntry } from "../tsp/session-tree-file.ts";
+import { buildTreeFromEntries, type LeafOverride, type SessionEntry } from "../tsp/session-tree-file.ts";
 import type { IndexedSession } from "./session-index.ts";
 import type { SessionLink } from "./session-summaries.ts";
 
@@ -26,6 +26,8 @@ export interface ProjectChatGraphDeps {
   /** 任务池的会话链接（任务行、已归档、回溯时离开的文件）。 */
   links: readonly SessionLink[];
   readEntries: ReadSessionEntries;
+  /** 各会话文件在内存里移动过的叶子位置（任务池给）：页内 `/tree` 回溯后文件还没写新条目时，活跃路径按它算。 */
+  leafOverrides?: ReadonlyMap<string, LeafOverride> | undefined;
 }
 
 interface BuiltSession {
@@ -128,7 +130,7 @@ export async function buildProjectChatGraph(
   const built = await mapLimit(candidates, readConcurrency, async (session): Promise<BuiltSession | null> => {
     try {
       const entries = await deps.readEntries(session.file);
-      const tree = buildTreeFromEntries(entries);
+      const tree = buildTreeFromEntries(entries, deps.leafOverrides?.get(pathKey(session.file)) ?? null);
       const users = tree.filter((node) => node.kind === "user");
       if (users.length === 0) return null;
       const rawById = new Map<string, Record<string, unknown>>();
@@ -222,6 +224,8 @@ export async function buildProjectChatGraph(
         .filter((node) => node.kind === "user" || node.kind === "assistant")
         .map((node) => [node.entryId, node] as const),
     );
+    // 往上找"最近的可画祖先"要按父链走很多步；建一次父表，别每步都线性扫整棵树。
+    const parentById = new Map(entry.tree.map((node) => [node.entryId, node.parent] as const));
     for (const message of entry.tree) {
       if (message.kind !== "user" && message.kind !== "assistant") continue;
       // 压缩点 / 摘要不是图节点；边接到最近的可画祖先，避免布局引用不存在的 nodeKey。
@@ -229,7 +233,7 @@ export async function buildProjectChatGraph(
       while (parentEntryId !== null) {
         const parent = displayedById.get(parentEntryId);
         if (parent !== undefined) break;
-        parentEntryId = entry.tree.find((node) => node.entryId === parentEntryId)?.parent ?? null;
+        parentEntryId = parentById.get(parentEntryId) ?? null;
       }
       const key = nodeKey(entry.session.id, message.entryId);
       if (parentEntryId !== null) addEdge(nodeKey(entry.session.id, parentEntryId), key, false);

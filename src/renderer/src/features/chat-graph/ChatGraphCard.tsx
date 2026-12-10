@@ -11,6 +11,9 @@ import { Menu, type MenuAnchor, type MenuEntry } from "../../ui/Menu.tsx";
 import { SplitAction } from "../../ui/SplitAction.tsx";
 import { copyText } from "../session-info/session-info-actions.ts";
 
+/** 标签长度上限：和会话树一致，避免一个标签把卡片撑爆。 */
+const labelMaxLength = 200;
+
 function stamp(value: number | null): string {
   if (value === null) return "";
   const date = new Date(value);
@@ -22,6 +25,7 @@ export function ChatGraphCard({
   sessionTitle,
   selected,
   busy,
+  busyLabel,
   collapsed,
   onClose,
   onHover,
@@ -35,6 +39,8 @@ export function ChatGraphCard({
   sessionTitle: string;
   selected: boolean;
   busy: boolean;
+  /** 正在进行的操作（"正在分叉…" / "正在摘要…"）；空闲时为 null。 */
+  busyLabel: string | null;
   collapsed: boolean;
   onClose(): void;
   onHover(hovered: boolean): void;
@@ -54,7 +60,20 @@ export function ChatGraphCard({
   const [saving, setSaving] = useState(false);
   const moreRef = useRef<HTMLButtonElement>(null);
   const labelBusy = node.taskId === null || !idle || busy || saving;
+  // 标签不能改的真实原因：历史会话、任务在跑、还是正在保存。三种提示不能混成一句。
+  const labelBusyReason =
+    node.taskId === null
+      ? t("tree.chatGraphHistoryOnly")
+      : !idle
+        ? t("tree.chatGraphBusy")
+        : busy
+          ? t("tree.chatGraphBusy")
+          : saving
+            ? t("tree.labelSaving")
+            : undefined;
   const forkBusy = busy || running;
+  // 这一轮还没有 AI 回复时，"包含本轮回复"的分叉没有意义；"不包含当前节点"随时可用。
+  const forkIncludeDisabled = forkBusy || (node.kind === "user" && !node.hasReply);
   const rewindBusy = busy;
   const openBusy = busy;
 
@@ -93,11 +112,19 @@ export function ChatGraphCard({
       disabledReason: branchDisabled,
       onSelect: () => onBranch(node, true, true),
     },
+    {
+      id: "branch-summary-exclude",
+      label: t("tree.chatGraphBranchSummaryExclude"),
+      disabledReason: branchDisabled,
+      onSelect: () => onBranch(node, false, true),
+    },
     ...(node.branches > 1
       ? [
           {
             id: "collapse",
-            label: collapsed ? t("tree.chatGraphExpandChildren") : t("tree.chatGraphCollapseChildren"),
+            label: collapsed
+              ? t("tree.chatGraphExpandChildren", { count: node.hidden })
+              : t("tree.chatGraphCollapseChildrenPlain"),
             onSelect: () => onToggleCollapse(node.nodeKey),
           },
         ]
@@ -107,7 +134,9 @@ export function ChatGraphCard({
       id: "copy-text",
       label: t("tree.chatGraphCopyText"),
       icon: <CopyIcon size={14} />,
-      onSelect: () => copyText(t, node.fullText ?? node.text),
+      // 图片消息没有文字：复制不了，按会话树的规则给出同一句说明。
+      onSelect: () =>
+        copyText(t, (node.fullText ?? node.text).trim() === "" ? t("tree.imageOnly") : (node.fullText ?? node.text)),
     },
     {
       id: "copy-id",
@@ -130,12 +159,21 @@ export function ChatGraphCard({
       <div className="chat-graph-card-head">
         <div className="chat-graph-card-title">
           <span className="chat-graph-card-session">{sessionTitle}</span>
+          <Badge tone="accent" testId="chat-graph-card-role">
+            {node.kind === "user" ? t("tree.roleYou") : t("tree.roleAi")}
+          </Badge>
+          {node.current && <Badge testId="chat-graph-card-current">{t("tree.current")}</Badge>}
           {node.kind === "user" && (
             <span className="chat-graph-card-turn">{t("tree.turnLabel", { turn: node.turn })}</span>
           )}
           {node.timestamp !== null && <span className="chat-graph-card-time">{stamp(node.timestamp)}</span>}
         </div>
         <div className="chat-graph-card-meta">
+          {busyLabel !== null && (
+            <span className="chat-graph-card-busy" data-testid="chat-graph-card-busy">
+              {busyLabel}
+            </span>
+          )}
           {node.label !== null && <Badge tone="accent">{node.label}</Badge>}
           {node.status !== null && (
             <span className="chat-graph-card-status" data-status={node.status} title={node.status} />
@@ -154,10 +192,13 @@ export function ChatGraphCard({
             width="100%"
             value={value}
             autoFocus
+            maxLength={labelMaxLength}
             placeholder={t("tree.labelPlaceholder")}
             aria-label={t("tree.labelInputLabel")}
             onChange={setValue}
             onKeyDown={(event) => {
+              // 输入法还在组词时回车是在选候选词，不能当提交。
+              if (event.nativeEvent.isComposing) return;
               if (event.key === "Enter") {
                 event.preventDefault();
                 saveLabel();
@@ -200,21 +241,27 @@ export function ChatGraphCard({
           excludeTip={t("tree.forkExcludeTip")}
           menuLabel={t("tree.forkMenuLabel")}
           testId="chat-graph-fork-after"
-          disabled={forkBusy || (node.kind === "user" && !node.hasReply)}
+          disabled={forkBusy}
+          includeDisabled={forkIncludeDisabled}
           onSelect={(include) => onFork(node, include)}
         />
-        {node.taskId === null && (
-          <Button size="sm" variant="quiet" testId="chat-graph-open" disabled={openBusy} onClick={() => onOpen(node)}>
-            {t("tree.chatGraphOpen")}
-          </Button>
-        )}
+        {/* 历史会话要先打开成任务；当前任务的节点直接滚到那条消息。 */}
+        <Button
+          size="sm"
+          variant="quiet"
+          testId={node.taskId === null ? "chat-graph-open" : "chat-graph-jump"}
+          disabled={openBusy}
+          onClick={() => onOpen(node)}
+        >
+          {node.taskId === null ? t("tree.chatGraphOpen") : t("tree.jumpToMessage")}
+        </Button>
         <span className="chat-graph-card-grow" />
         <IconButton
           size="sm"
           label={node.label === null ? t("tree.addLabel") : t("tree.editLabel")}
           testId="chat-graph-label"
           disabled={labelBusy}
-          tip={labelBusy ? t("tree.chatGraphHistoryOnly") : undefined}
+          tip={labelBusyReason}
           onClick={startLabel}
         >
           <Tag size={14} />

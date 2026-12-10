@@ -11,12 +11,21 @@ import { Button, Checkbox, IconButton, Segmented } from "../../ui/controls.tsx";
 import { reportError } from "../../ui/errors.ts";
 import { FileTypeIcon } from "../../ui/FileTypeIcon.tsx";
 import { baseName, extension, PreviewContent } from "./PreviewContent.tsx";
+import { usePreviewPanel } from "./preview-store.ts";
 import { snippetExtension, snippetFile, snippetLabel, type Snippet } from "./snippet.ts";
 
 type Load = { state: "loading" } | { state: "error"; message: string } | { state: "done"; file: PreviewFile };
 
 const zoomStep = 1.25;
 const zoomRange = [0.1, 8] as const;
+
+/** 带行号打开的 Markdown / HTML / SVG / Mermaid 直接进源码视图，渲染视图里行号定位不到。 */
+function sourceSwitchable(path: string | null, snippet: Snippet | null): boolean {
+  if (snippet !== null) return snippet.kind === "mermaid";
+  if (path === null) return false;
+  const ext = extension(path);
+  return ext === "md" || ext === "markdown" || ext === "html" || ext === "htm" || ext === "svg";
+}
 
 /** Ctrl+滚轮缩放时指针下的那一点：记下它在被缩放元素里的相对位置，排版后滚动外框，让它回到指针下。 */
 interface ZoomAnchor {
@@ -48,7 +57,7 @@ export function PreviewPage({
 }) {
   const t = useT();
   const [load, setLoad] = useState<Load>({ state: "loading" });
-  const [source, setSource] = useState(false);
+  const [source, setSource] = useState(() => line !== undefined && sourceSwitchable(path, snippet));
   const [scripts, setScripts] = useState(false);
   const [zoom, setZoom] = useState<number | "fit">("fit");
   // 图片以外的内容（文本、Markdown、源码、网页）整体缩放；换文件不复位，面板开着时一直沿用。
@@ -71,11 +80,14 @@ export function PreviewPage({
   // 片段里的 svg 和回答里画的图一样用主题色（prepareSvg）：切换主题时重算。
   const palette = useFigurePalette();
   const shownSnippet = useMemo(() => (snippet === null ? null : snippetFile(snippet, palette)), [snippet, palette]);
+  // 当前标签上的 focusSeq：同一链接再点一次时递增，用来重新滚动定位。
+  const panel = usePreviewPanel();
+  const activeTab = panel?.tabs.find((tab) => tab.id === panel?.active);
+  const focusSeq = activeTab?.kind === "file" ? activeTab.focusSeq : undefined;
 
   useEffect(() => {
     let cancelled = false;
     setLoad({ state: "loading" });
-    setSource(false);
     setScripts(false);
     setZoom("fit");
     if (path === null) return;
@@ -95,6 +107,12 @@ export function PreviewPage({
       cancelled = true;
     };
   }, [target, path, snippet, fromLink]);
+
+  // 带行号的 Markdown / HTML / SVG / Mermaid 直接进源码视图；同一链接再点一次（focusSeq 变化）也切回源码。
+  useEffect(() => {
+    if (line !== undefined && sourceSwitchable(path, snippet)) setSource(true);
+    else setSource(false);
+  }, [target, path, snippet, fromLink, line, focusSeq]);
 
   const file = shownSnippet ?? (load.state === "done" ? load.file : null);
   const filePath = snippet === null ? (file?.path ?? path ?? "") : "";
@@ -261,6 +279,7 @@ export function PreviewPage({
             focusLine={line}
             focusEndLine={endLine}
             focusColumn={column}
+            focusSeq={focusSeq}
             onExternal={taskId === null ? null : () => run(file.canOpen ? "openTaskFile" : "revealTaskFile")}
           />
         )}

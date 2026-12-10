@@ -145,6 +145,7 @@ function ContextButton({
         width={contextWidth + (detailsOpen && taskId !== undefined ? detailWidth : 0)}
         align="end"
         label={label}
+        className="ctx-popover"
       >
         <div className="ctx-pop" data-detail={detailsOpen || undefined}>
           {detailsOpen && taskId !== undefined && (

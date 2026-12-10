@@ -198,10 +198,10 @@ export function Sidebar() {
       : (projectLabels(projectsState.list).get(projectId) ?? "");
   };
 
-  /** 任务行 / 任务菜单的 Chat Graph：优先项目路径；项目被移出列表时用任务自己的 cwd 兜底。 */
+  /** 任务行 / 任务菜单的 Chat Graph：优先任务自己的 cwd（worktree、/move 之后和项目路径不同）；没有再用项目路径。 */
   const openTaskGraph = (task: TaskState) => {
     const project = projectsState.list.find((candidate) => candidate.id === task.projectId);
-    const cwd = project?.path ?? task.cwd;
+    const cwd = task.cwd !== "" ? task.cwd : (project?.path ?? "");
     if (cwd === "") return;
     openChatGraph(cwd, project === undefined ? task.title : labelOf(project.id) || project.name, { taskId: task.id });
   };
@@ -212,7 +212,7 @@ export function Sidebar() {
       session.projectId === null
         ? undefined
         : projectsState.list.find((candidate) => candidate.id === session.projectId);
-    const cwd = project?.path ?? session.cwd;
+    const cwd = session.cwd !== "" ? session.cwd : (project?.path ?? "");
     if (cwd === "") return;
     openChatGraph(cwd, project === undefined ? (session.title ?? session.cwd) : labelOf(project.id) || project.name, {
       sessionId: session.id,

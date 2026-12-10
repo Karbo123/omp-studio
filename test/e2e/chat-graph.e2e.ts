@@ -278,7 +278,9 @@ for (const viewport of [
       await page.getByTestId("chat-graph-search").fill("");
       const showAll = page.getByTestId("chat-graph-show-all");
       await expect(showAll).toBeVisible();
-      await expect(showAll).not.toBeChecked();
+      // "显示全部"现在是开关式按钮：选中态看 aria-pressed。
+      await expect(showAll).toHaveAttribute("aria-pressed", "false");
+
       // 会话文件的 title 可能为空 / 过期；任务标题优先，且任务标题变化会实时覆盖。
       await expect(page.getByTestId("chat-graph-session-title").first()).toContainText("Graph task");
       const rootCurve = page.locator('[data-testid="chat-graph-curve"][data-curve-id="s1:u1"]');
@@ -373,7 +375,7 @@ for (const viewport of [
       await searchTick.click({ force: true });
       await expect(card).toBeVisible();
 
-      // 拖拽主线终点：长度变化后「重置布局」可用；点击重置恢复默认并重新 fit。
+      // 拖拽主线终点：手动偏移落盘；点「自动布局」清掉偏移并重新 fit。
       const endHandle = page.locator('[data-testid="chat-graph-handle-hit"][data-curve-id="s1:u1"][data-end="end"]');
       const before = await endHandle.boundingBox();
       expect(before).not.toBeNull();
@@ -381,10 +383,9 @@ for (const viewport of [
       await page.mouse.down();
       await page.mouse.move(before!.x + 80, before!.y + before!.height / 2, { steps: 4 });
       await page.mouse.up();
-      const reset = page.getByTestId("chat-graph-reset");
-      await expect(reset).toBeEnabled();
-      await reset.click();
-      await expect(reset).toBeDisabled();
+      const autoLayout = page.getByTestId("chat-graph-auto-layout");
+      await expect(autoLayout).toBeEnabled();
+      await autoLayout.click();
 
       // 收起子分支：只剩主线曲线和锚点上的 +N 标记；点标记展开。
       await page.getByTestId("chat-graph-more").click();

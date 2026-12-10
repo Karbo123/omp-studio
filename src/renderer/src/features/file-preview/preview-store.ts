@@ -21,6 +21,8 @@ export type PreviewTab =
       line?: number;
       endLine?: number;
       column?: number;
+      /** 同一文件再次从链接打开时递增：行号没变也重新滚动定位。 */
+      focusSeq?: number;
     }
   | { id: number; kind: "snippet"; snippet: Snippet };
 
@@ -55,15 +57,9 @@ let seq = 0;
 let returnFocus: HTMLElement | null = null;
 
 function sameTab(tab: PreviewTab, next: NewTab): boolean {
+  // 同一文件只开一个标签：行号 / 范围不同也复用，只在原标签上更新焦点。
   if (tab.kind === "file" && next.kind === "file")
-    return (
-      tab.path === next.path &&
-      tab.root === next.root &&
-      tab.fromLink === next.fromLink &&
-      tab.line === next.line &&
-      tab.endLine === next.endLine &&
-      tab.column === next.column
-    );
+    return tab.path === next.path && tab.root === next.root && tab.fromLink === next.fromLink;
   return (
     tab.kind === "snippet" &&
     next.kind === "snippet" &&
@@ -89,13 +85,33 @@ function openTab(key: TerminalKey, next: NewTab): void {
   const current = state.byKey.get(key);
   const existing = current?.tabs.find((tab) => sameTab(tab, next));
   if (current !== undefined && existing !== undefined) {
-    setTabs(key, activateTab(current, existing.id), key);
+    if (next.kind === "file" && next.line !== undefined && existing.kind === "file") {
+      const { line, endLine, column } = next;
+      const tabs: PreviewTab[] = current.tabs.map((tab): PreviewTab =>
+        tab.id === existing.id && tab.kind === "file"
+          ? {
+              id: tab.id,
+              kind: "file",
+              path: tab.path,
+              root: tab.root,
+              fromLink: tab.fromLink,
+              line,
+              ...(endLine === undefined ? {} : { endLine }),
+              ...(column === undefined ? {} : { column }),
+              focusSeq: (tab.focusSeq ?? 0) + 1,
+            }
+          : tab,
+      );
+      setTabs(key, activateTab({ ...current, tabs }, existing.id), key);
+    } else {
+      setTabs(key, activateTab(current, existing.id), key);
+    }
     return;
   }
   seq += 1;
   const id = seq;
   const tab: PreviewTab =
-    next.kind === "file" ? { id, ...next } : { id, kind: "snippet", snippet: { id, ...next.snippet } };
+    next.kind === "file" ? { id, ...next, focusSeq: 0 } : { id, kind: "snippet", snippet: { id, ...next.snippet } };
   setTabs(key, addTab(current, tab), key);
 }
 

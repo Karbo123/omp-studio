@@ -68,6 +68,7 @@ export const composer = {
   "context.detailsClose": "收起详情",
   "context.detailReading": "正在读取内容…",
   "context.noContent": "没有可显示的内容",
+  "context.clickToCopy": "点击复制内容",
   "breakdown.title": "本会话用量（按模型）",
   "breakdown.failed": "读不到会话文件：{message}",
   "breakdown.whole": "含压缩前共 {tokens} token · {cost}",

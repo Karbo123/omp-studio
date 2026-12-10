@@ -346,6 +346,33 @@
   background: var(--accent-soft);
   box-shadow: inset 2px 0 0 var(--accent);
 }
+/* 文件预览的行号栏：每行两列（行号 + 代码）；行号只做视觉参考，划选复制不带出。 */
+.md-codebody[data-line-numbers] .md-line-row {
+  display: grid;
+  grid-template-columns: var(--line-gutter-w) minmax(0, 1fr);
+  min-height: var(--lh-code);
+}
+.md-line-num {
+  padding-right: var(--space-2);
+  color: var(--text-3);
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  white-space: nowrap;
+  user-select: none;
+}
+.md-line-code {
+  min-width: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+/* 行号范围高亮：整行一层很淡的主题色，行号左侧一条更实的指示条；亮色 / 暗色都柔和。 */
+.md-codebody[data-line-numbers] .md-line-row[data-focus] {
+  background: color-mix(in srgb, var(--accent) 11%, transparent);
+  box-shadow: none;
+}
+.md-codebody[data-line-numbers] .md-line-row[data-focus] .md-line-num {
+  box-shadow: inset 2px 0 0 color-mix(in srgb, var(--accent) 65%, transparent);
+}
 .md-diff-add {
   color: var(--diff-add-fg);
 }

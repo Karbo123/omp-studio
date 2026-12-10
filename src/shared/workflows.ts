@@ -5,7 +5,7 @@ import { isRecord } from "./type-guards.ts";
 export type WorkflowRunStatus = "pending" | "running" | "paused" | "completed" | "failed" | "aborted";
 export type WorkflowAgentStatus = "queued" | "running" | "done" | "error" | "skipped";
 export type WorkflowHistoryRole = "user" | "assistant" | "tool";
-export type WorkflowHistoryKind = "text" | "toolCall" | "toolResult" | "error";
+export type WorkflowHistoryKind = "text" | "thinking" | "toolCall" | "toolResult" | "error";
 
 /** One compacted transcript entry from a workflow subagent. */
 export interface WorkflowHistoryEntry {
@@ -13,6 +13,12 @@ export interface WorkflowHistoryEntry {
   kind: WorkflowHistoryKind;
   text: string;
   toolName: string | null;
+  /** Provider/tool call id; null on old records, which pair call/result by adjacent tool name. */
+  toolCallId?: string | null;
+  /** Structured tool arguments (trimmed by the plugin); null on old records. */
+  arguments?: Record<string, unknown> | null;
+  /** Structured tool-result details (diff / filePath / exitCode / …); null on old records. */
+  details?: Record<string, unknown> | null;
   path: string | null;
   diff: string | null;
   isError: boolean;
@@ -103,6 +109,10 @@ function num(value: unknown): number | null {
   return typeof value === "number" && Number.isFinite(value) ? value : null;
 }
 
+function record(value: unknown): Record<string, unknown> | null {
+  return isRecord(value) ? value : null;
+}
+
 function runStatus(value: unknown): WorkflowRunStatus {
   return typeof value === "string" && Object.hasOwn(RUN_STATUSES, value) ? (value as WorkflowRunStatus) : "running";
 }
@@ -111,9 +121,30 @@ function agentStatus(value: unknown): WorkflowAgentStatus {
   return typeof value === "string" && Object.hasOwn(AGENT_STATUSES, value) ? (value as WorkflowAgentStatus) : "queued";
 }
 
+/** How a workflow turn can be armed; mirrors the plugin's `triggerMode`. */
+export const WORKFLOW_TRIGGER_MODES = ["keyword", "heuristic", "semantic", "hybrid"] as const;
+export type WorkflowTriggerMode = (typeof WORKFLOW_TRIGGER_MODES)[number];
+
+/** The trigger section of `~/.omp/workflows/settings.json`, flattened for the settings popover. */
+export interface WorkflowTriggerSettings {
+  /** keywordTriggerEnabled. */
+  enabled: boolean;
+  /** triggerMode. */
+  mode: WorkflowTriggerMode;
+  /** keywordTriggerWords (fallback: [keywordTriggerWord] or ["workflow"]). */
+  words: string[];
+  /** semanticTrigger.model; null = pick the small tier automatically. */
+  semanticModel: string | null;
+  /** semanticTrigger.threshold, clamped to [0.1, 0.95]. */
+  semanticThreshold: number;
+  /** heuristicTrigger.minChars, clamped to [1, 2000]. */
+  heuristicMinChars: number;
+}
+
 const HISTORY_ROLES: Readonly<Record<WorkflowHistoryRole, true>> = { user: true, assistant: true, tool: true };
 const HISTORY_KINDS: Readonly<Record<WorkflowHistoryKind, true>> = {
   text: true,
+  thinking: true,
   toolCall: true,
   toolResult: true,
   error: true,
@@ -140,6 +171,9 @@ function historyEntry(value: unknown): WorkflowHistoryEntry | null {
     kind: kind as WorkflowHistoryKind,
     text,
     toolName: str(value["toolName"]),
+    toolCallId: str(value["toolCallId"]),
+    arguments: record(value["arguments"]),
+    details: record(value["details"]),
     path: str(value["path"]),
     diff: str(value["diff"]),
     isError: value["isError"] === true,

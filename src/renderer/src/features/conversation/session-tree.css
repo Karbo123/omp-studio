@@ -1,7 +1,15 @@
 /* 会话树：外壳是 ui/Dialog（标题 + ×），这里只管里面的列表。 */
 .tree-dialog .ui-dialog-body {
-  padding: var(--space-1) var(--space-2);
-  overflow-y: auto;
+  /* 左右 12px：搜索行自己再有 12px 外边距，两者相加正好和标题的 24px 左边距对齐。
+     正文区不滚，只有列表滚（避免出现内外两条滚动条）。 */
+  padding: var(--space-2) var(--space-3) var(--space-3);
+  overflow: hidden;
+}
+/* 标题行与列表之间的节奏：默认上 24 显得顶部空旷，这里收到 20，并在标题下留 8 与搜索行分开。
+   关闭按钮是同一 flex 行里的兄弟，跟着标题首行一起下移，不需要另外加 margin。 */
+.tree-dialog .ui-dialog-head {
+  padding-top: var(--space-5);
+  padding-bottom: var(--space-2);
 }
 .tree-note {
   margin: 0;
@@ -9,6 +17,7 @@
   color: var(--text-3);
 }
 .tree-list {
+  min-height: 0;
   max-height: 50vh;
   overflow-y: auto;
   outline: none;
@@ -69,7 +78,8 @@
   padding-left: calc(var(--space-3) + var(--indent, 0) * var(--space-4) + var(--space-2));
 }
 .tree-row[data-turn-start] {
-  margin-top: 18px;
+  /* 一轮的开头多留一格：和 .tree-turn-label 的 -10px 标签位对齐。 */
+  margin-top: var(--space-4);
 }
 .tree-turn-rail {
   position: absolute;
@@ -191,7 +201,7 @@
   gap: var(--space-2);
 }
 /* 搜索框独占一行；它和标题、行文字同一条左边线
-   （对话框内边距 20：正文 8 + 行内 12），和标题之间留 8（2026-10-29 审计 DLG-25）。 */
+   （对话框正文内边距 12 + 搜索行外边距 12 = 24，和标题的 24 对齐），和标题之间留 8（2026-10-29 审计 DLG-25）。 */
 .tree-search-row {
   display: flex;
   align-items: center;

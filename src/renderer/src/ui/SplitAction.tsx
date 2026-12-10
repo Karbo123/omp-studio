@@ -16,6 +16,11 @@ export interface SplitActionProps {
   onSelect(include: boolean): void;
   testId: string;
   disabled?: boolean;
+  /**
+   * 只禁用主按钮（"包含当前节点"）：菜单里的"不包含当前节点"仍然可用。
+   * 例如这一轮还没有 AI 回复时，"包含本轮回复"的分叉没有意义，但"不包含"随时可以。
+   */
+  includeDisabled?: boolean;
   /** 紧凑形态用于会话树行：主按钮只显示图标。 */
   compact?: boolean;
   icon?: ReactNode;
@@ -32,6 +37,7 @@ export function SplitAction({
   onSelect,
   testId,
   disabled = false,
+  includeDisabled = disabled,
   compact = false,
   icon,
   size = "sm",
@@ -66,7 +72,7 @@ export function SplitAction({
           label={label}
           tip={tip}
           testId={testId}
-          disabled={disabled}
+          disabled={includeDisabled}
           onClick={() => onSelect(true)}
         >
           {icon}
@@ -77,7 +83,7 @@ export function SplitAction({
           variant={variant}
           icon={icon}
           testId={testId}
-          disabled={disabled}
+          disabled={includeDisabled}
           title={tip}
           onClick={() => onSelect(true)}
         >

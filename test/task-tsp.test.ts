@@ -57,6 +57,7 @@ const settings = (): StudioSettings => ({
   copyOnSelect: true,
   toolHeadsOnly: false,
   groupToolCalls: true,
+  showPreCompactionHistory: true,
   terminalShell: null,
   proxy: null,
   fontSize: 15,

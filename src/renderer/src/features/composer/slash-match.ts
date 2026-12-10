@@ -1,7 +1,9 @@
 // 斜杠菜单的匹配（spec 4.14 SlashMenu）：草稿以 / 开头、还没出现空格时，按命令名和别名过滤，前缀匹配优先；
-// 草稿中间光标前的 `/词`（空白之后）只列 skill：omp 只认正文里的 `/skill:<名字>`（omp://skills.md）。纯函数。
+// 草稿中间光标前的 `/词`（空白之后）只列 skill：omp 只认正文里的 `/skill:<名字>`（omp://skills.md）。
+// 匹配本身是纯函数；桶内顺序按使用频率表排（slash-usage.ts）。
 import { MENU_HIDDEN_COMMANDS } from "../../../../shared/omp-tui-commands.ts";
 import type { AvailableSlashCommand } from "../../../../shared/omp-wire/rpc-wire.generated.ts";
+import { readSlashUsage, sortSlashMatches, type SlashUsage } from "./slash-usage.ts";
 
 export interface SlashToken {
   /** `/` 在文本里的下标。 */
@@ -56,19 +58,30 @@ export function isPrefixMatch(command: AvailableSlashCommand, token: SlashToken)
   return commandNames(command, token.inline).some((name) => name.startsWith(q));
 }
 
-/** 菜单里的候选：正文形式只有 skill 命令（名字是 `skill:<名字>`）。 */
+/**
+ * 菜单里的候选：正文形式只有 skill 命令（名字是 `skill:<名字>`）。
+ * 仍按「前缀匹配 → 包含匹配」两个桶（前缀桶永远在前）；桶内按使用频率排（次数降序、最近使用降序，
+ * 没用过的保持原顺序，slash-usage.ts）。别名命中的命令按规范 `command.name` 计频率。
+ */
 export function matchSlashToken(
   commands: readonly AvailableSlashCommand[],
   token: SlashToken,
+  usage: SlashUsage = readSlashUsage(),
 ): AvailableSlashCommand[] {
   const q = token.query.toLowerCase();
   const listed = commands.filter(
     // 会结束 omp 进程的命令不在菜单里（手敲照常发出）；正文形式只列 skill。
     (command) => !MENU_HIDDEN_COMMANDS.has(command.name) && (!token.inline || command.source === "skill"),
   );
-  const prefix = listed.filter((command) => isPrefixMatch(command, token));
-  const contains = listed.filter(
-    (command) => !prefix.includes(command) && commandNames(command, token.inline).some((name) => name.includes(q)),
+  const prefix = sortSlashMatches(
+    listed.filter((command) => isPrefixMatch(command, token)),
+    usage,
+  );
+  const contains = sortSlashMatches(
+    listed.filter(
+      (command) => !prefix.includes(command) && commandNames(command, token.inline).some((name) => name.includes(q)),
+    ),
+    usage,
   );
   return [...prefix, ...contains];
 }

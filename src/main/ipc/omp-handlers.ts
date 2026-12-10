@@ -193,6 +193,7 @@ export const ompHandlers: HandlerGroup<
   | "setCopyOnSelect"
   | "setToolHeadsOnly"
   | "setGroupToolCalls"
+  | "setShowPreCompactionHistory"
   | "setYoloConfirmed"
   | "getDefaultModel"
   | "getStartupSnapshot"
@@ -244,6 +245,8 @@ export const ompHandlers: HandlerGroup<
   setCopyOnSelect: (on) => Promise.resolve(updateSettings({ copyOnSelect: parseBoolean(on, "copyOnSelect") })),
   setToolHeadsOnly: (on) => Promise.resolve(updateSettings({ toolHeadsOnly: parseBoolean(on, "toolHeadsOnly") })),
   setGroupToolCalls: (on) => Promise.resolve(updateSettings({ groupToolCalls: parseBoolean(on, "groupToolCalls") })),
+  setShowPreCompactionHistory: (on) =>
+    Promise.resolve(updateSettings({ showPreCompactionHistory: parseBoolean(on, "showPreCompactionHistory") })),
   setYoloConfirmed: () => Promise.resolve(updateSettings({ yoloConfirmed: true })),
   getDefaultModel: () => readDefaultModel(false),
   getStartupSnapshot: () => Promise.resolve(startupCache().snapshot()),

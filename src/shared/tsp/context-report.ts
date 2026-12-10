@@ -128,10 +128,15 @@ function camelCase(id: string): string {
 /** omp 的 /context 选择器当前停在某一类 / 某一条时的内容。 */
 export interface OmpContextCategoryView {
   sf: string;
-  entries: ContextDetailEntry[];
+  entries: OmpContextEntry[];
   /** 返回概览的按钮；不在分类 / 条目视图时为 null。 */
   back: { id: string; act: string } | null;
   close: { id: string; act: string } | null;
+}
+
+/** 分类视图里的一条：预览之外还带着"打开这一条"的动作（omp 给整行挂的 dblclick = `open-entry`）。 */
+export interface OmpContextEntry extends ContextDetailEntry {
+  open?: { id: string; act: string };
 }
 
 /** /context 查看器还开着（概览、分类、单条都算）。 */
@@ -162,7 +167,7 @@ export function findContextCategory(doc: TspDocument): OmpContextCategoryView | 
   if (!surface) return null;
   const list = findNode(surface, (node) => node.k === "list" && node.id.endsWith("/entries"), viewer.root.id);
   if (list) {
-    const entries: ContextDetailEntry[] = [];
+    const entries: OmpContextEntry[] = [];
     // 分类列表在 omp 19 里是 `entries` -> `content` 行 -> `list` 列 -> 每条一个 col；
     // 直接子节点只有包装层，所以遍历整棵子树，只挑有 head / preview 的 col。
     for (const node of descendants(surface, list)) {
@@ -181,11 +186,19 @@ export function findContextCategory(doc: TspDocument): OmpContextCategoryView | 
             .filter((text) => text !== head && text !== hint)
             .map((text) => cleanEntryText(nodeText(text)))
             .join("\n");
-      if (body === "") continue;
+      // 整行挂着 dblclick = open-entry：能打开就记下来，预览被终端高度截断时由主进程读全文。
+      const actions = node.p["actions"];
+      const openAct = isRecord(actions) && typeof actions["dblclick"] === "string" ? actions["dblclick"] : null;
+      const open = openAct === null ? undefined : { id: node.id, act: openAct };
+      // 正文为空但有标题 / 能打开：不再整条丢掉，先给标题，正文由 open-entry 补。
+      if (body === "" && open === undefined && head === undefined) continue;
+      const truncated =
+        (hint !== undefined && /more|view content/i.test(nodeText(hint))) || (body === "" && open !== undefined);
       entries.push({
         label: label || "Content",
-        text: body,
-        ...(hint && /more|view content/i.test(nodeText(hint)) ? { truncated: true } : {}),
+        text: body === "" && head !== undefined ? nodeText(head) : body,
+        ...(truncated ? { truncated: true } : {}),
+        ...(open === undefined ? {} : { open }),
       });
     }
     return {
@@ -209,6 +222,54 @@ export function findContextCategory(doc: TspDocument): OmpContextCategoryView | 
     back,
     close: buttonAction(surface, viewer.root, "close"),
   };
+}
+
+/**
+ * omp 的 /context 单条视图（分类里的一条被 `open-entry` 打开后）：`entry-<id>` 那个 col 下的全部文字。
+ * 条目预览在终端里被高度截断时，主进程靠它读到全文；不在单条视图时为 null。
+ */
+export function findContextEntry(doc: TspDocument): OmpContextEntryView | null {
+  const viewer = contextViewer(doc);
+  if (!viewer) return null;
+  const surface = doc.surfaces.get(viewer.sf);
+  if (!surface) return null;
+  const entry = descendants(surface, viewer.root).find(
+    (node) => node.k === "col" && (node.id.startsWith("entry-") || node.id.includes("/entry-")),
+  );
+  if (!entry) return null;
+  const lines: string[] = [];
+  const visit = (id: string) => {
+    const node = surface.nodes.get(id);
+    if (!node) return;
+    if (node.k === "text") {
+      const text = nodeText(node).replace(/^ {2}/gm, "");
+      if (text.trim() !== "") lines.push(text);
+      return;
+    }
+    // 按钮文案（Back / Close / Copy）不算条目正文。
+    if (node.k === "button" || nodeRole(node) === BUTTON_ROLE) return;
+    for (const child of node.c) visit(child);
+  };
+  for (const child of entry.c) visit(child);
+  const text = lines.join("\n").trim();
+  if (text === "") return null;
+  return {
+    sf: viewer.sf,
+    label: entryLabel(lines[0] ?? ""),
+    text,
+    back: buttonAction(surface, viewer.root, "back"),
+    close: buttonAction(surface, viewer.root, "close"),
+  };
+}
+
+/** 单条视图读到的全文（`findContextEntry` 的结果）。 */
+export interface OmpContextEntryView {
+  sf: string;
+  label: string;
+  text: string;
+  /** 回分类视图的按钮；不在单条视图时为 null。 */
+  back: { id: string; act: string } | null;
+  close: { id: string; act: string } | null;
 }
 
 function descendants(surface: DocSurface, root: DocNode): DocNode[] {

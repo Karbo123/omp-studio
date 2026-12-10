@@ -1,5 +1,5 @@
 // 子代理详情（列表下方，不再套一层卡片）：头行 = 名字 + 模型 + 思考强度 + 结束 / 恢复；一排统计（数字在上、标签在下；用时在列表行上）；
-// 任务说明（Markdown 全文）；最终输出；对话记录（omp Hub 详情里的 Recent activity；默认收起，工具调用的细节点开才看，仓库所有者 2026-10-27）。
+// 任务说明（Markdown 全文）；最终输出；对话记录（omp Hub 详情里的 Recent activity；以主聊天风格直接展开，工具调用的细节点开才看）。
 // 状态在选中的那一行上，这里不重复。
 // 统计来自文档里的 `agent` 节点；最终输出（`.md`）和记录（会话文件）经 IPC 只读 omp 的存档。插话框在面板底部（AgentsPanel）。
 import { useMemo, useState } from "react";
@@ -7,12 +7,11 @@ import type { TaskId } from "../../../../shared/ipc.ts";
 import { isAgentActive, type HubAgent } from "../../../../shared/tsp/agent-hub.ts";
 import { useT } from "../../i18n/use-t.ts";
 import { Markdown } from "../../markdown/index.ts";
-import { Badge, Button, Disclosure, SectionHead } from "../../ui/controls.tsx";
+import { Badge, Button, SectionHead } from "../../ui/controls.tsx";
 import { Popover } from "../../ui/Popover.tsx";
-import { Reveal } from "../../ui/Reveal.tsx";
 import { thinkingLabel } from "../composer/thinking-levels.ts";
-import { buildTurns } from "../conversation/model.ts";
-import { ProcessDetails } from "../conversation/ProcessDetails.tsx";
+import { buildTurns, type Turn } from "../conversation/model.ts";
+import { Transcript } from "../conversation/Transcript.tsx";
 import { formatCount } from "../composer/usage-format.ts";
 import { formatCost } from "../tsp/fmt.ts";
 import { shortModel } from "./format.ts";
@@ -85,13 +84,13 @@ function KillControl({ taskId, name, busy }: { taskId: TaskId; name: string; bus
 }
 
 /** text：任务说明原文（带换行的 Markdown）；omp 没给原文时是压成一行、去掉 # 的说明。全文显示，同 omp 的 Hub。 */
-function TaskBlock({ text }: { text: string }) {
+function TaskBlock({ taskId, text }: { taskId: TaskId; text: string }) {
   const t = useT();
   return (
     <div className="agents-block">
       <SectionHead title={t("agents.task")} />
       <div className="agents-task">
-        <Markdown source={text} streaming={false} />
+        <Markdown source={text} streaming={false} pathTaskId={taskId} />
       </div>
     </div>
   );
@@ -99,45 +98,38 @@ function TaskBlock({ text }: { text: string }) {
 
 function RecordSection({ taskId, state, live }: { taskId: TaskId; state: AgentRecordState; live: boolean }) {
   const t = useT();
-  const [open, setOpen] = useState(false);
   const { record, loading, error, reload } = state;
   const messages = record?.messages ?? null;
   const turns = useMemo(() => (messages !== null ? buildTurns(messages, live) : []), [messages, live]);
+  // 记录里的最终输出不一定落在最后一条助手消息里（被中断、只有 result）：和最后一轮回答不同时补一轮。
+  const shownTurns = useMemo<readonly Turn[]>(() => {
+    const output = record?.output?.trim() ?? "";
+    if (output === "") return turns;
+    if ((turns.at(-1)?.answer?.trim() ?? null) === output) return turns;
+    return [...turns, { key: "record:output", user: null, steps: [], answer: output }];
+  }, [turns, record?.output]);
   return (
     <div className="agents-record" data-testid="agents-record">
       <SectionHead
-        title={
-          <Disclosure expanded={open} onToggle={() => setOpen((value) => !value)} testId="agents-record-toggle">
-            {t("agents.record")}
-          </Disclosure>
-        }
+        title={t("agents.record")}
         actions={
-          open ? (
-            <Button variant="quiet" size="sm" onClick={reload}>
-              {t("agents.recordRefresh")}
-            </Button>
-          ) : undefined
+          <Button variant="quiet" size="sm" onClick={reload}>
+            {t("agents.recordRefresh")}
+          </Button>
         }
       />
-      <Reveal open={open}>
-        <div className="agents-record-body">
-          {loading && record === null && <p className="agents-muted">{t("agents.recordLoading")}</p>}
-          {error !== null && <p className="agents-muted">{t("agents.recordError", { message: error })}</p>}
-          {(record?.unavailable === "no_session" || record?.unavailable === "no_file") && (
-            <p className="agents-muted">{t("agents.recordNoFile")}</p>
-          )}
-          {record?.unavailable === "error" && (
-            <p className="agents-muted">{t("agents.recordError", { message: record.error ?? "" })}</p>
-          )}
-          {record?.truncated === true && <p className="agents-muted">{t("agents.recordTruncated")}</p>}
-          {turns.map((turn) => (
-            <div key={turn.key} className="agents-record-turn">
-              {turn.steps.length > 0 && <ProcessDetails steps={turn.steps} taskId={taskId} />}
-              {turn.answer && <Markdown source={turn.answer} streaming={false} />}
-            </div>
-          ))}
-        </div>
-      </Reveal>
+      <div className="agents-record-body">
+        {loading && record === null && <p className="agents-muted">{t("agents.recordLoading")}</p>}
+        {error !== null && <p className="agents-muted">{t("agents.recordError", { message: error })}</p>}
+        {(record?.unavailable === "no_session" || record?.unavailable === "no_file") && (
+          <p className="agents-muted">{t("agents.recordNoFile")}</p>
+        )}
+        {record?.unavailable === "error" && (
+          <p className="agents-muted">{t("agents.recordError", { message: record.error ?? "" })}</p>
+        )}
+        {record?.truncated === true && <p className="agents-muted">{t("agents.recordTruncated")}</p>}
+        {shownTurns.length > 0 && <Transcript taskId={taskId} turns={shownTurns} live={live} />}
+      </div>
     </div>
   );
 }
@@ -265,13 +257,13 @@ export function AgentDetail({ taskId, agent, busy }: { taskId: TaskId; agent: Hu
         </div>
       )}
 
-      {agent.task !== "" && <TaskBlock text={agent.assignment ?? cleanTask(agent.task)} />}
+      {agent.task !== "" && <TaskBlock taskId={taskId} text={agent.assignment ?? cleanTask(agent.task)} />}
 
       {output !== "" && (
         <div className="agents-block" data-testid="agents-output">
           <SectionHead title={t("agents.output")} />
           <div className="agents-output">
-            <Markdown source={output} streaming={false} />
+            <Markdown source={output} streaming={false} pathTaskId={taskId} />
           </div>
         </div>
       )}

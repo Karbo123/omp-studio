@@ -2,22 +2,55 @@
 // Graph is the declared agent logic graph (or the phase fallback); Sessions is
 // an independent subagent picker above one full-height transcript, so agent
 // count never eats the list.
-import { useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type KeyboardEvent,
+  type PointerEvent,
+} from "react";
 import type { TaskId } from "../../../../shared/ipc.ts";
-import type { WorkflowAgentView, WorkflowHistoryEntry, WorkflowRunView } from "../../../../shared/workflows.ts";
+import type {
+  WorkflowAgentView,
+  WorkflowRunView,
+  WorkflowTriggerMode,
+  WorkflowTriggerSettings,
+} from "../../../../shared/workflows.ts";
 import { useT } from "../../i18n/use-t.ts";
-import { Branch, Close, WorkflowIcon } from "../../icons.tsx";
-import { Markdown } from "../../markdown/index.ts";
+import { Branch, Close, Sliders, WorkflowIcon } from "../../icons.tsx";
 import { useTaskValue } from "../../store/tasks-store.ts";
-import { Button, IconButton, Tabs, tabPanelProps } from "../../ui/controls.tsx";
+import {
+  Button,
+  IconButton,
+  NumberField,
+  Segmented,
+  Switch,
+  Tabs,
+  TextField,
+  tabPanelProps,
+} from "../../ui/controls.tsx";
 import { reportErrorNow } from "../../ui/errors.ts";
 import type { ExitProps } from "../../ui/presence.ts";
+import { Popover } from "../../ui/Popover.tsx";
 import { Select } from "../../ui/Select.tsx";
 import { formatCount, formatMoney } from "../composer/usage-format.ts";
+import { Transcript } from "../conversation/Transcript.tsx";
+import { pushToast } from "../dialogs/toast-store.ts";
 import { setPreviewWidth, usePreviewWidth } from "../file-preview/preview-store.ts";
 import { formatElapsed } from "../tsp/fmt.ts";
 import { useAge } from "../tsp/use-clock.ts";
-import { agentDotStatus, agentStatusKey, runActive, runCounts, runDotStatus, runStatusKey } from "./workflows-model.ts";
+import {
+  agentDotStatus,
+  agentStatusKey,
+  buildWorkflowTurns,
+  runActive,
+  runCounts,
+  runDotStatus,
+  runStatusKey,
+} from "./workflows-model.ts";
 import { closeWorkflowsPanel, selectWorkflowRun, useWorkflowWebConsole } from "./workflows-store.ts";
 import type { WorkflowGraphDirection } from "../../../../shared/workflow-graph-layout.ts";
 import { WorkflowGraph } from "./WorkflowGraph.tsx";
@@ -52,6 +85,90 @@ export function WorkflowsPanel({
   const [tab, setTab] = useState<WorkflowsTab>("graph");
   const [direction, setDirection] = useState<WorkflowGraphDirection>("vertical");
   const tabBase = `workflows-${taskId}`;
+
+  // 触发设置：第一次打开浮层时读一次，之后改动即时保存（文本输入防抖）。
+  // 挂在面板上而不是浮层里：浮层卸载 / 重开不丢已经读到的值。
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [triggerSettings, setTriggerSettings] = useState<WorkflowTriggerSettings | null>(null);
+  const [triggerLoadFailed, setTriggerLoadFailed] = useState(false);
+  const [saveState, setSaveState] = useState<"idle" | "saving" | "saved">("idle");
+  const savedTimer = useRef(0);
+  const pendingPatch = useRef<Partial<WorkflowTriggerSettings> | null>(null);
+  const saveTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+
+  // 切任务：关掉浮层、丢掉上一个任务的设置，避免把 A 的触发词显示到 B 上。
+  useEffect(() => {
+    setSettingsOpen(false);
+    setTriggerSettings(null);
+    setTriggerLoadFailed(false);
+  }, [taskId]);
+
+  useEffect(() => {
+    if (!settingsOpen || triggerSettings !== null) return;
+    let cancelled = false;
+    setTriggerLoadFailed(false);
+    window.studio.getWorkflowSettings(taskId).then(
+      (next) => {
+        if (!cancelled) setTriggerSettings(next);
+      },
+      () => {
+        if (!cancelled) setTriggerLoadFailed(true);
+      },
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [settingsOpen, triggerSettings, taskId]);
+
+  const flushSettings = useCallback(() => {
+    clearTimeout(saveTimer.current);
+    saveTimer.current = undefined;
+    const patch = pendingPatch.current;
+    if (patch === null) return;
+    pendingPatch.current = null;
+    setSaveState("saving");
+    window.studio.saveWorkflowSettings(taskId, patch).then(
+      (next) => {
+        // 保存期间又改了：等下一轮保存的结果，别把刚输入的值盖回去。
+        if (pendingPatch.current === null) setTriggerSettings(next);
+        // 轻量反馈：自动保存没有按钮可点，给一行"已保存"，1.6 秒后自己淡掉。
+        setSaveState("saved");
+        clearTimeout(savedTimer.current);
+        savedTimer.current = window.setTimeout(() => setSaveState("idle"), 1600);
+      },
+      () => {
+        setSaveState("idle");
+        pushToast({ level: "error", message: t("workflows.triggerSaveFailed") });
+        void window.studio.getWorkflowSettings(taskId).then(setTriggerSettings, () => {});
+      },
+    );
+  }, [taskId, t]);
+
+  const changeTriggerSettings = useCallback(
+    (patch: Partial<WorkflowTriggerSettings>, debounce = false) => {
+      setTriggerSettings((value) => (value === null ? value : { ...value, ...patch }));
+      pendingPatch.current = { ...pendingPatch.current, ...patch };
+      clearTimeout(saveTimer.current);
+      if (debounce) saveTimer.current = setTimeout(flushSettings, 400);
+      else flushSettings();
+    },
+    [flushSettings],
+  );
+
+  // 面板卸载 / 切任务时把还在防抖里的改动写掉，不丢设置。
+  useEffect(() => {
+    return () => {
+      clearTimeout(saveTimer.current);
+      clearTimeout(savedTimer.current);
+      const patch = pendingPatch.current;
+      if (patch !== null) void window.studio.saveWorkflowSettings(taskId, patch).catch(() => {});
+    };
+  }, [taskId]);
+
+  const closeTriggerSettings = useCallback(() => {
+    flushSettings();
+    setSettingsOpen(false);
+  }, [flushSettings]);
 
   useLayoutEffect(() => {
     root.current?.focus({ preventScroll: true });
@@ -134,6 +251,43 @@ export function WorkflowsPanel({
             {direction === "horizontal" ? <WorkflowIcon size={14} /> : <Branch size={14} />}
           </IconButton>
         )}
+        <span className="ui-popover-anchor workflows-trigger-anchor">
+          <IconButton
+            label={t("workflows.triggerSettings")}
+            pressed={settingsOpen}
+            expanded={settingsOpen}
+            testId="workflows-trigger-settings"
+            onClick={() => (settingsOpen ? closeTriggerSettings() : setSettingsOpen(true))}
+          >
+            <Sliders size={14} />
+          </IconButton>
+          <Popover
+            open={settingsOpen}
+            onClose={closeTriggerSettings}
+            label={t("workflows.triggerSettings")}
+            width={340}
+            align="end"
+            className="workflows-trigger-popover"
+          >
+            <div className="workflows-trigger-head">
+              <strong>{t("workflows.triggerSettings")}</strong>
+              <span className="workflows-save-state" data-state={saveState} aria-live="polite">
+                {saveState === "saving"
+                  ? t("workflows.triggerSaving")
+                  : saveState === "saved"
+                    ? t("workflows.triggerSaved")
+                    : ""}
+              </span>
+            </div>
+            {triggerSettings === null ? (
+              <p className="agents-muted">
+                {triggerLoadFailed ? t("workflows.triggerLoadFailed") : t("workflows.triggerLoading")}
+              </p>
+            ) : (
+              <TriggerSettingsForm settings={triggerSettings} onChange={changeTriggerSettings} />
+            )}
+          </Popover>
+        </span>
         <IconButton label={t("workflows.close")} testId="workflows-close" onClick={() => closeWorkflowsPanel()}>
           <Close size={14} />
         </IconButton>
@@ -142,6 +296,7 @@ export function WorkflowsPanel({
       {runs.length > 0 && current !== null ? (
         <WorkflowDetail
           key={current.runId}
+          taskId={taskId}
           runs={runs}
           run={current}
           tab={tab}
@@ -162,6 +317,7 @@ export function WorkflowsPanel({
 }
 
 function WorkflowDetail({
+  taskId,
   runs,
   run,
   tab,
@@ -170,6 +326,7 @@ function WorkflowDetail({
   webConsole,
   onOpenSessions,
 }: {
+  taskId: TaskId;
   runs: readonly WorkflowRunView[];
   run: WorkflowRunView;
   tab: WorkflowsTab;
@@ -305,7 +462,7 @@ function WorkflowDetail({
           </div>
           {selected !== null && (
             <div className="workflows-session-pane ui-scroll-fade" data-testid="workflows-session">
-              <WorkflowAgentSession key={`${run.runId}:${selected.id}`} agent={selected} />
+              <WorkflowAgentSession key={`${run.runId}:${selected.id}`} taskId={taskId} agent={selected} />
             </div>
           )}
         </div>
@@ -325,16 +482,11 @@ function WorkflowStat({ label, value }: { label: string; value: string }) {
   );
 }
 
-function WorkflowAgentSession({ agent }: { agent: WorkflowAgentView }) {
+function WorkflowAgentSession({ taskId, agent }: { taskId: TaskId; agent: WorkflowAgentView }) {
   const t = useT();
-  // The first user entry is the workflow prompt wrapper; the prompt block above
-  // already shows it in full. Older records without prompt keep every entry.
-  const history = agent.prompt !== "" && agent.history[0]?.role === "user" ? agent.history.slice(1) : agent.history;
-  const lastAssistant = history.toReversed().find((entry) => entry.role === "assistant" && entry.kind === "text");
-  const showResult =
-    agent.status === "done" &&
-    agent.resultPreview !== null &&
-    !(lastAssistant?.text.includes(agent.resultPreview) ?? false);
+  const turns = useMemo(() => buildWorkflowTurns(agent), [agent]);
+  // 没有 prompt、没有历史、也没有结果：只显示一行等待 / 空状态；其余情况 Transcript 已经画出全部内容。
+  const empty = agent.prompt === "" && agent.history.length === 0 && agent.resultPreview === null;
 
   return (
     <div className="workflows-session-detail" data-agent-id={agent.id} data-status={agent.status}>
@@ -353,35 +505,8 @@ function WorkflowAgentSession({ agent }: { agent: WorkflowAgentView }) {
 
       <div className="workflows-session-body">
         {agent.error !== null && <p className="workflows-agent-error">{agent.error}</p>}
-
-        {agent.prompt !== "" && (
-          <div className="workflows-block">
-            <div className="workflows-block-label">{t("workflows.input")}</div>
-            <pre className="workflows-pre workflows-prompt">{agent.prompt}</pre>
-          </div>
-        )}
-
-        {history.length > 0 && (
-          <div className="workflows-block">
-            <div className="workflows-block-label">{t("workflows.session")}</div>
-            <div className="workflows-session">
-              {history.map((entry, index) => (
-                <WorkflowHistoryRow key={`${entry.role}:${entry.kind}:${entry.timestamp ?? index}`} entry={entry} />
-              ))}
-            </div>
-          </div>
-        )}
-
-        {showResult && (
-          <div className="workflows-block">
-            <div className="workflows-block-label">{t("workflows.output")}</div>
-            <div className="workflows-output">
-              <Markdown source={agent.resultPreview ?? ""} streaming={false} />
-            </div>
-          </div>
-        )}
-
-        {history.length === 0 && agent.prompt === "" && agent.error === null && (
+        {turns.length > 0 && <Transcript taskId={taskId} turns={turns} live={agent.status === "running"} />}
+        {empty && (
           <p className="agents-muted">
             {agent.status === "running" || agent.status === "queued"
               ? t("workflows.waitingOutput")
@@ -393,37 +518,168 @@ function WorkflowAgentSession({ agent }: { agent: WorkflowAgentView }) {
   );
 }
 
-function WorkflowHistoryRow({ entry }: { entry: WorkflowHistoryEntry }) {
+/** 触发设置浮层：开关 / 模式 / 触发词 / 语义与启发式参数，改动即时保存（文本输入 400ms 防抖）。 */
+function TriggerSettingsForm({
+  settings,
+  onChange,
+}: {
+  settings: WorkflowTriggerSettings;
+  onChange(patch: Partial<WorkflowTriggerSettings>, debounce?: boolean): void;
+}) {
   const t = useT();
-  if (entry.kind === "toolCall" || entry.kind === "toolResult") {
-    const label = entry.kind === "toolCall" ? t("workflows.toolCall") : t("workflows.toolResult");
-    return (
-      <div className="workflows-entry" data-kind={entry.kind} data-error={entry.isError ? "true" : undefined}>
-        <div className="workflows-entry-role">
-          <span>{label}</span>
-          {entry.toolName !== null && <code>{entry.toolName}</code>}
-          {entry.path !== null && <span className="workflows-entry-path">{entry.path}</span>}
-        </div>
-        <pre className="workflows-pre workflows-code">{entry.diff ?? entry.text}</pre>
-      </div>
-    );
-  }
-  if (entry.kind === "error") {
-    return (
-      <div className="workflows-entry" data-kind="error" data-error="true">
-        <div className="workflows-entry-role">{t("workflows.error")}</div>
-        <pre className="workflows-pre workflows-code">{entry.text}</pre>
-      </div>
-    );
-  }
+  const [newWord, setNewWord] = useState("");
+  // 数字框按字符串编辑：输入中途的 "0." 不被夹紧成 0.1，失焦时再对齐到已保存的值。
+  const [thresholdText, setThresholdText] = useState(settings.semanticThreshold.toFixed(2));
+  const [minCharsText, setMinCharsText] = useState(String(settings.heuristicMinChars));
+
+  const modes: readonly { value: WorkflowTriggerMode; label: string }[] = [
+    { value: "keyword", label: t("workflows.triggerModeKeyword") },
+    { value: "heuristic", label: t("workflows.triggerModeHeuristic") },
+    { value: "semantic", label: t("workflows.triggerModeSemantic") },
+    { value: "hybrid", label: t("workflows.triggerModeHybrid") },
+  ];
+
+  const addWord = () => {
+    const word = newWord.trim();
+    if (word === "" || word.startsWith("/") || /\s/.test(word)) return;
+    if (settings.words.some((item) => item.toLowerCase() === word.toLowerCase())) {
+      setNewWord("");
+      return;
+    }
+    if (settings.words.length >= 32) return;
+    onChange({ words: [...settings.words, word] });
+    setNewWord("");
+  };
+
+  const onWordKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
+    if (event.key !== "Enter" || event.nativeEvent.isComposing) return;
+    event.preventDefault();
+    addWord();
+  };
+
   return (
-    <div className="workflows-entry" data-role={entry.role}>
-      <div className="workflows-entry-role">
-        {entry.role === "user" ? t("workflows.user") : t("workflows.agentRole")}
+    <div className="workflows-trigger-form" data-testid="workflows-trigger-form">
+      <div className="workflows-trigger-row">
+        <span className="workflows-trigger-label">{t("workflows.triggerEnabled")}</span>
+        <Switch
+          checked={settings.enabled}
+          onChange={(enabled) => onChange({ enabled })}
+          label={t("workflows.triggerEnabled")}
+          testId="workflows-trigger-enabled"
+        />
       </div>
-      <div className="workflows-entry-text">
-        <Markdown source={entry.text} streaming={false} />
+
+      <div className="workflows-trigger-field">
+        <span className="workflows-trigger-label">{t("workflows.triggerMode")}</span>
+        <Segmented<WorkflowTriggerMode>
+          value={settings.mode}
+          options={modes}
+          onChange={(mode) => onChange({ mode })}
+          size="sm"
+          label={t("workflows.triggerMode")}
+          testId="workflows-trigger-mode"
+        />
       </div>
+
+      <div className="workflows-trigger-field">
+        <span className="workflows-trigger-label">{t("workflows.triggerWords")}</span>
+        <div className="workflows-trigger-words">
+          {settings.words.map((word) => (
+            <span key={word} className="workflows-trigger-word">
+              <span className="workflows-trigger-word-text">{word}</span>
+              <IconButton
+                label={t("workflows.triggerWordRemove", { word })}
+                size="sm"
+                disabled={settings.words.length <= 1}
+                onClick={() => onChange({ words: settings.words.filter((item) => item !== word) })}
+              >
+                <Close size={10} />
+              </IconButton>
+            </span>
+          ))}
+        </div>
+        <div className="workflows-trigger-word-add">
+          <TextField
+            value={newWord}
+            onChange={setNewWord}
+            onKeyDown={onWordKeyDown}
+            size="sm"
+            width="100%"
+            placeholder={t("workflows.triggerWordPlaceholder")}
+            aria-label={t("workflows.triggerWordPlaceholder")}
+            testId="workflows-trigger-word-input"
+          />
+          <Button
+            size="sm"
+            variant="quiet"
+            disabled={newWord.trim() === ""}
+            onClick={addWord}
+            testId="workflows-trigger-word-add"
+          >
+            {t("workflows.triggerWordAdd")}
+          </Button>
+        </div>
+      </div>
+
+      {(settings.mode === "semantic" || settings.mode === "hybrid") && (
+        <>
+          <div className="workflows-trigger-field">
+            <span className="workflows-trigger-label">{t("workflows.triggerSemanticModel")}</span>
+            <TextField
+              value={settings.semanticModel ?? ""}
+              onChange={(value) => onChange({ semanticModel: value.trim() === "" ? null : value }, true)}
+              size="sm"
+              width="100%"
+              mono
+              placeholder={t("workflows.triggerSemanticModelPlaceholder")}
+              aria-label={t("workflows.triggerSemanticModel")}
+              testId="workflows-trigger-model"
+            />
+          </div>
+          <div className="workflows-trigger-field">
+            <span className="workflows-trigger-label">{t("workflows.triggerThreshold")}</span>
+            <NumberField
+              value={thresholdText}
+              onChange={(value) => {
+                setThresholdText(value);
+                const parsed = Number.parseFloat(value);
+                if (Number.isFinite(parsed))
+                  onChange({ semanticThreshold: Math.min(0.95, Math.max(0.1, parsed)) }, true);
+              }}
+              onBlur={() => setThresholdText(settings.semanticThreshold.toFixed(2))}
+              size="sm"
+              width="100%"
+              min={0.1}
+              max={0.95}
+              step={0.05}
+              aria-label={t("workflows.triggerThreshold")}
+              testId="workflows-trigger-threshold"
+            />
+          </div>
+        </>
+      )}
+
+      {(settings.mode === "heuristic" || settings.mode === "hybrid") && (
+        <div className="workflows-trigger-field">
+          <span className="workflows-trigger-label">{t("workflows.triggerHeuristicMinChars")}</span>
+          <NumberField
+            value={minCharsText}
+            onChange={(value) => {
+              setMinCharsText(value);
+              const parsed = Number.parseInt(value, 10);
+              if (Number.isFinite(parsed)) onChange({ heuristicMinChars: Math.min(2000, Math.max(1, parsed)) }, true);
+            }}
+            onBlur={() => setMinCharsText(String(settings.heuristicMinChars))}
+            size="sm"
+            width="100%"
+            min={1}
+            max={2000}
+            step={1}
+            aria-label={t("workflows.triggerHeuristicMinChars")}
+            testId="workflows-trigger-min-chars"
+          />
+        </div>
+      )}
     </div>
   );
 }

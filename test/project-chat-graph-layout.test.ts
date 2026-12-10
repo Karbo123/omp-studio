@@ -1,5 +1,5 @@
 // 项目会话图（Chat Graph）：跨会话聚合（parentSession、坏文件容错）和曲线布局（分支、刻度、分叉锚点、收起、拖拽）。
-// 数据全部是内存里的会话文件文本，不读 ~/.omp；会话文件格式和 session-index.test.ts / session-branch-layout.test.ts 一致。
+// 数据全部是内存里的会话文件文本，不读 ~/.omp；会话文件格式和 session-index.test.ts 一致。
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import type { ProjectChatGraphView, TaskId } from "../src/shared/ipc.ts";
@@ -13,10 +13,10 @@ import {
   projectGraphCurveWidth,
   projectGraphEndpointRadius,
   projectGraphLaneHeight,
-  projectGraphMinCurveLength,
   projectGraphPad,
   projectGraphSessionHue,
   projectGraphTickEnvelope,
+  sessionBranchSummary,
 } from "../src/shared/project-chat-graph-layout.ts";
 import { buildProjectChatGraph, type ProjectChatGraphDeps } from "../src/main/history/project-chat-graph.ts";
 import { parseSessionEntries } from "../src/main/tsp/session-tree-file.ts";
@@ -462,7 +462,8 @@ describe("layoutProjectChatGraph", () => {
     const squeezed = layoutProjectChatGraph({ ...view, currentSessionId: "s1" }, new Set(), {
       "s1:u1": { endDx: -10_000 },
     });
-    expect(squeezed.curves[0]!.p1.x - squeezed.curves[0]!.p0.x).toBeGreaterThanOrEqual(projectGraphMinCurveLength);
+    // 文档下界 120：拖到最窄也不会比它短。
+    expect(squeezed.curves[0]!.p1.x - squeezed.curves[0]!.p0.x).toBeGreaterThanOrEqual(120);
   });
 
   it("摘要中文 5 字、英文 10 字符截断", async () => {
@@ -526,5 +527,157 @@ describe("project graph curve geometry", () => {
     expect(projectGraphCurveWidth(1)).toBe(120);
     expect(projectGraphCurveWidth(100)).toBeCloseTo(360, 5);
     expect(projectGraphCurveWidth(10_000)).toBe(640);
+  });
+});
+
+describe("project graph 自动布局的几何不变量", () => {
+  /** 12 条跨会话分支 + 一条 6 轮主线：lane 差最大 11，垂直落差会吃掉水平段。 */
+  const wideView = (): ProjectChatGraphView => {
+    const sessions: ProjectChatGraphView["sessions"] = [
+      {
+        id: "s1",
+        taskId: null,
+        title: "主线会话",
+        file: fileOf("s1"),
+        cwd: projectCwd,
+        modifiedAt: 0,
+        startedAt: 0,
+        parentId: null,
+        lastTurn: "completed",
+      },
+    ];
+    const nodes: ProjectChatGraphView["nodes"] = [];
+    for (let index = 1; index <= 6; index += 1) {
+      nodes.push({
+        nodeKey: `s1:u${index}`,
+        sessionId: "s1",
+        taskId: null,
+        entryId: `u${index}`,
+        kind: "user",
+        timestamp: index,
+        text: `主线第 ${index} 轮`,
+        label: null,
+        parentEntryId: index === 1 ? null : `u${index - 1}`,
+        crossSessionFrom: null,
+        onCurrentBranch: true,
+        current: index === 6,
+        hasReply: true,
+        lastTurn: "completed",
+      });
+    }
+    for (let index = 1; index <= 12; index += 1) {
+      const id = `s${index + 1}`;
+      sessions.push({
+        id,
+        taskId: null,
+        title: `分支会话 ${index}`,
+        file: fileOf(id),
+        cwd: projectCwd,
+        modifiedAt: index,
+        startedAt: index,
+        parentId: "s1",
+        lastTurn: "completed",
+      });
+      nodes.push({
+        nodeKey: `${id}:u1`,
+        sessionId: id,
+        taskId: null,
+        entryId: "u1",
+        kind: "user",
+        timestamp: 100 + index,
+        text: `分支 ${index}`,
+        label: null,
+        parentEntryId: null,
+        crossSessionFrom: "u2",
+        onCurrentBranch: false,
+        current: false,
+        hasReply: true,
+        lastTurn: "completed",
+      });
+    }
+    return { cwd: projectCwd, sessions, nodes, edges: [], skippedSessions: 0 };
+  };
+
+  it("刻度全部落在水平段的两端留白内，标题宽度为正", () => {
+    const layout = layoutProjectChatGraph({ ...wideView(), currentSessionId: "s1" });
+    expect(layout.curves.length).toBe(13);
+    for (const curve of layout.curves) {
+      expect(curve.titleMaxWidth).toBeGreaterThan(0);
+      for (const tick of curve.ticks) {
+        expect(tick.point.x).toBeGreaterThanOrEqual(curve.tangentX + projectGraphCurveEdgePad - 1e-6);
+        expect(tick.point.x).toBeLessThanOrEqual(curve.p1.x - projectGraphCurveEdgePad + 1e-6);
+      }
+    }
+  });
+
+  it("同一分支的子树占连续 lane：兄弟分支不互相穿插", () => {
+    const layout = layoutProjectChatGraph({ ...wideView(), currentSessionId: "s1" });
+    const mainLanes = new Set(layout.nodes.filter((node) => node.sessionId === "s1").map((node) => node.lane));
+    expect([...mainLanes]).toEqual([0]);
+    const branchLanes = layout.nodes
+      .filter((node) => node.sessionId !== "s1")
+      .map((node) => node.lane)
+      .sort((a, b) => a - b);
+    // 每条分支各占一条 lane，且从 1 起连续，中间不留空洞。
+    expect(branchLanes).toEqual(Array.from({ length: 12 }, (_, index) => index + 1));
+  });
+});
+
+describe("sessionBranchSummary", () => {
+  it("中文 5 个字截断加省略号", () => {
+    expect(sessionBranchSummary("分析会话历史")).toBe("分析会话历…");
+    expect(sessionBranchSummary("修复分叉")).toBe("修复分叉");
+  });
+
+  it("英文按半个字算：10 个字符", () => {
+    expect(sessionBranchSummary("Fix the bug in parser now")).toBe("Fix the bu…");
+    expect(sessionBranchSummary("Fix bug")).toBe("Fix bug");
+  });
+
+  it("空白折成一个空格；空消息是空串（界面换成「（图片）」）", () => {
+    expect(sessionBranchSummary("  a\n\nb\t c ")).toBe("a b c");
+    expect(sessionBranchSummary("")).toBe("");
+  });
+});
+
+describe("project graph 森林与兄弟顺序", () => {
+  /** 两张互不相连的根会话（两个连通分量），各一轮。 */
+  const forest = (): ProjectChatGraphView => ({
+    cwd: projectCwd,
+    sessions: ["s1", "s2"].map((id, index) => ({
+      id,
+      taskId: null,
+      title: `会话 ${id}`,
+      file: fileOf(id),
+      cwd: projectCwd,
+      modifiedAt: index,
+      startedAt: index,
+      parentId: null,
+      lastTurn: "completed" as const,
+    })),
+    nodes: ["s1", "s2"].map((id, index) => ({
+      nodeKey: `${id}:u1`,
+      sessionId: id,
+      taskId: null,
+      entryId: "u1",
+      kind: "user" as const,
+      timestamp: index,
+      text: `根 ${id}`,
+      label: null,
+      parentEntryId: null,
+      crossSessionFrom: null,
+      onCurrentBranch: true,
+      current: true,
+      hasReply: true,
+      lastTurn: "completed" as const,
+    })),
+    edges: [],
+    skippedSessions: 0,
+  });
+
+  it("独立根树之间留 1 个 lane 的间隙，不贴在一起", () => {
+    const layout = layoutProjectChatGraph(forest());
+    const lanes = layout.nodes.map((node) => node.lane).sort((a, b) => a - b);
+    expect(lanes).toEqual([0, 2]);
   });
 });

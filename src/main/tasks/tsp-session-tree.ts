@@ -1,7 +1,7 @@
 // 会话树、回溯、分叉（docs/architecture/session-tree.md）。
 // 树只读会话文件（tsp/session-tree-file.ts）；回溯 = 驱动 omp 自己的 `/tree`：选择器里 activate 那条用户消息（或回答）。
 // 分叉成新任务由池完成（TaskPool.forkTask）：新任务用 `omp --fork=<会话文件>` 起，起来以后在新进程里同样移动叶子。
-import type { ForkMode, RestoredDraft, SessionTreeView } from "../../shared/ipc.ts";
+import type { ForkMode, PreCompactionHistory, RestoredDraft, SessionTreeView } from "../../shared/ipc.ts";
 import type { TspDocument } from "../../shared/tsp/document.ts";
 import {
   SUMMARY_NO,
@@ -20,12 +20,14 @@ import {
   findAnswerEntry,
   findUserEntry,
   isLabellableEntry,
+  preCompactionEntries,
   readSessionEntries,
   type AnswerTarget,
   type LeafOverride,
   type RewindTarget,
   type SessionEntry,
 } from "../tsp/session-tree-file.ts";
+import { log } from "../log/log.ts";
 import { CONFIRM_TIMEOUT_MS, ESC_KEY, PICKER_TIMEOUT_MS } from "./tsp-commands.ts";
 
 /** 回溯完成后等 omp 的输入框预填/toast 的上限（等不到不算失败）。 */
@@ -113,6 +115,13 @@ export class TspSessionTree {
     return null;
   }
 
+  /** 当前会话文件上的叶子位置（含文件）；没有页内回溯、或文件已经换掉时为 null。 */
+  leafOverrideForFile(): { file: string; override: LeafOverride } | null {
+    const override = this.#leafOverride();
+    const file = this.#host.sessionFile();
+    return override === null || file === null ? null : { file, override };
+  }
+
   #setLeafOverride(override: LeafOverride | null): void {
     this.#leaf = override === null ? null : { file: this.#host.sessionFile(), override };
   }
@@ -153,6 +162,24 @@ export class TspSessionTree {
   /** 会话树面板的数据；还没有会话文件时 nodes 为空。 */
   async getSessionTree(): Promise<SessionTreeView> {
     return { nodes: buildTreeFromEntries(await this.#readTreeEntries(), this.#leafOverride()) };
+  }
+
+  /**
+   * 当前分支上最后一次压缩之前的历史；没压缩过、没有会话文件、文件坏了都返回空（读失败不能挡住主对话）。
+   */
+  async getPreCompactionHistory(): Promise<PreCompactionHistory> {
+    try {
+      const file = this.#host.sessionFile();
+      if (file === null) {
+        // 会话还没落盘：不是错误，但留一条痕迹，免得历史区为空看起来像解析失败。
+        log.info("pre-compaction history skipped: no session file yet");
+        return { nodes: [] };
+      }
+      return { nodes: preCompactionEntries(await readSessionEntries(file), this.#leafOverride()) };
+    } catch (error) {
+      log.warn("reading pre-compaction history failed", String(error));
+      return { nodes: [] };
+    }
   }
 
   /**

@@ -23,37 +23,130 @@ const QUOTE_PAIRS: Readonly<Record<string, string>> = { '"': '"', "'": "'", "`":
 const QUOTE_CHARS = "\"'`“”‘’";
 const LEADING = "([{<“‘（【";
 const TRAILING = ".,;:!?)]}。，；：！？）】”’";
-// Path candidates often come from tool arguments with a line/range selector:
-// :173, :173:5, :173-318, :173-318:raw, :4-12,17-24, #L10-L20.
-const LINE_SUFFIX = /(?::\d+(?:[-:,]\d+)*(?:-)?(?::raw)?|#L\d+(?:-L?\d+)?(?:-C\d+)?)$/;
+const POSITIVE = String.raw`[1-9]\d*`;
+const RANGE_SEPARATOR = String.raw`(?:[-~]|\.\.)`;
+// Path candidates often come from tool arguments with a line/range selector.
+// Keep one regex (and one parser below) so the renderer and the main process
+// can never drift apart; `stripPathSelector` is exported for the main process.
+const COLON_SELECTOR = String.raw`(?::raw)?:${POSITIVE}(?:(?:${RANGE_SEPARATOR}${POSITIVE}(?::${POSITIVE})?)|(?::${POSITIVE})(?:${RANGE_SEPARATOR}${POSITIVE}(?::${POSITIVE})?)?|\+${POSITIVE})?(?:[-~])?(?:,${POSITIVE}(?:${RANGE_SEPARATOR}${POSITIVE})?)*(?::raw)?`;
+const HASH_SELECTOR = String.raw`#L${POSITIVE}(?:C${POSITIVE})?(?:-(?:L?${POSITIVE})?(?:C${POSITIVE})?)?`;
+const PAREN_SELECTOR = String.raw`\(${POSITIVE}(?:[,:-]${POSITIVE})*\)`;
+/**
+ * A line/range/column suffix at the end of a path string: `:12`, `:12-120`,
+ * `:12~120`, `:12..120`, `:12-`, `:12:7`, `:12:7-120:15`, `:12+30`,
+ * `:12-120:raw`, `:raw:12-120`, `:4-12,17-24`, `#L12`, `#L12-L120`,
+ * `#L12-120`, `#L12C5`, `#L12C5-L120C10`, `#L12-C5`, `(12)`, `(12,5)`,
+ * `(12,5-20,8)` and `(12-120)`.
+ */
+export const LINE_SUFFIX = new RegExp(`(?:${COLON_SELECTOR}|${HASH_SELECTOR}|${PAREN_SELECTOR})$`, "i");
+/** A selector at the start of a string (used for a selector on the next line). */
+const SELECTOR_PREFIX = new RegExp(`^(?:${COLON_SELECTOR}|${HASH_SELECTOR})`, "i");
 const UNQUOTED = /[^\s"'`“”‘’，。；：！？、,;!?()[\]{}<>]+/g;
 
-/** Parse a `:12`, `:12-14`, `:12:7`, `:4-12,17-24`, `#L10-L20` or `#L10-C5` selector. */
-export function parsePathSelector(suffix: string): PathSelector | null {
-  const selector = suffix.replace(/:raw$/i, "");
-  const hash = /^#L(\d+)(?:-L?(\d+))?(?:-C(\d+))?$/i.exec(selector);
-  if (hash !== null) {
-    const line = Number(hash[1]);
-    const endLine = hash[2] === undefined ? undefined : Number(hash[2]);
-    const column = hash[3] === undefined ? undefined : Number(hash[3]);
-    return {
-      selector: suffix,
-      line,
-      ...(endLine === undefined ? {} : { endLine }),
-      ...(column === undefined ? {} : { column }),
-    };
-  }
-  const colon = /^:(\d+)(?:-(\d+))?(?::(\d+))?/.exec(selector);
-  if (colon === null) return null;
-  const line = Number(colon[1]);
-  const endLine = colon[2] === undefined ? undefined : Number(colon[2]);
-  const column = colon[3] === undefined ? undefined : Number(colon[3]);
+function positiveInteger(value: string | undefined): number | undefined {
+  if (value === undefined) return undefined;
+  const number = Number(value);
+  return Number.isInteger(number) && number > 0 ? number : undefined;
+}
+
+function selectorResult(selector: string, line: number, endLine?: number, column?: number): PathSelector | null {
+  const low = endLine !== undefined && endLine < line ? endLine : line;
+  const high = endLine !== undefined && endLine < line ? line : endLine;
   return {
-    selector: suffix,
-    line,
-    ...(endLine === undefined ? {} : { endLine }),
+    selector,
+    line: low,
+    ...(high === undefined ? {} : { endLine: high }),
     ...(column === undefined ? {} : { column }),
   };
+}
+
+/**
+ * Parse a `:12`, `:12-14`, `:12:7`, `:12:7-120:15`, `:12+30`,
+ * `:4-12,17-24`, `#L10-L20`, `#L10C5` or `(10,5)` selector. Only a complete
+ * suffix is accepted; `:12:30:45` is a timestamp, not a selector.
+ */
+export function parsePathSelector(suffix: string): PathSelector | null {
+  const selector = suffix.trim();
+  if (selector === "") return null;
+
+  const paren = /^\(\s*(\d+)(?:\s*,\s*(\d+))?(?:\s*-\s*(\d+)(?:\s*,\s*(\d+))?)?\s*\)$/.exec(selector);
+  if (paren !== null) {
+    const line = positiveInteger(paren[1]);
+    const column = positiveInteger(paren[2]);
+    const endLine = positiveInteger(paren[3]);
+    if (line === undefined) return null;
+    if (paren[2] !== undefined && column === undefined) return null;
+    if (paren[3] !== undefined && endLine === undefined) return null;
+    if (paren[4] !== undefined && positiveInteger(paren[4]) === undefined) return null;
+    return selectorResult(selector, line, endLine, column);
+  }
+
+  const hash = /^#L(\d+)(?:C(\d+))?(?:-(?:L?(\d+))?(?:C(\d+))?)?$/i.exec(selector);
+  if (hash !== null) {
+    const line = positiveInteger(hash[1]);
+    const column = positiveInteger(hash[2]) ?? positiveInteger(hash[4]);
+    const endLine = positiveInteger(hash[3]);
+    if (line === undefined) return null;
+    if (hash[2] !== undefined && positiveInteger(hash[2]) === undefined) return null;
+    if (hash[3] !== undefined && endLine === undefined) return null;
+    if (hash[4] !== undefined && positiveInteger(hash[4]) === undefined) return null;
+    return selectorResult(selector, line, endLine, column);
+  }
+
+  let body = selector;
+  if (/^:raw:/i.test(body)) body = body.slice(4);
+  if (/:raw$/i.test(body)) body = body.slice(0, -4);
+  if (!body.startsWith(":")) return null;
+  let rest = body.slice(1);
+  const lineMatch = /^(\d+)/.exec(rest);
+  if (lineMatch === null) return null;
+  const line = positiveInteger(lineMatch[1]);
+  if (line === undefined) return null;
+  rest = rest.slice(lineMatch[0].length);
+
+  const plus = /^\+(\d+)$/.exec(rest);
+  if (plus !== null) {
+    const count = positiveInteger(plus[1]);
+    return count === undefined ? null : selectorResult(selector, line, line + count - 1);
+  }
+
+  let column: number | undefined;
+  if (rest.startsWith(":")) {
+    const col = /^:(\d+)/.exec(rest);
+    if (col === null) return null;
+    column = positiveInteger(col[1]);
+    if (column === undefined) return null;
+    rest = rest.slice(col[0].length);
+  }
+
+  let endLine: number | undefined;
+  const range = /^(?:[-~]|\.\.)(\d*)/.exec(rest);
+  if (range !== null) {
+    rest = rest.slice(range[0].length);
+    if (range[1] !== "") {
+      endLine = positiveInteger(range[1]);
+      if (endLine === undefined) return null;
+    }
+    if (rest.startsWith(":")) {
+      const endColumn = /^:(\d+)/.exec(rest);
+      if (endColumn === null || positiveInteger(endColumn[1]) === undefined) return null;
+      rest = rest.slice(endColumn[0].length);
+    }
+  }
+
+  if (rest.startsWith(",")) {
+    if (!/^(?:,\d+(?:(?:[-~]|\.\.)\d+)?)+$/.test(rest)) return null;
+    rest = "";
+  }
+  if (rest === "-" || rest === "~") rest = "";
+  if (rest !== "") return null;
+  return selectorResult(selector, line, endLine, column);
+}
+
+/** Strip a trailing selector; the renderer and the main process share this. */
+export function stripPathSelector(raw: string): string {
+  const found = suffixMatch(raw);
+  return found === null ? raw.trimEnd() : raw.slice(0, found.index).trimEnd();
 }
 
 /** `~` alone is also a path: the user's home directory. */
@@ -93,6 +186,24 @@ function stripEmphasis(value: string, start: number, end: number): { start: numb
   return { start: left, end: right };
 }
 
+/** A numeric `(12)` / `(12,5)` / `(12,5-20,8)` / `(12-120)` suffix directly after a path. */
+function parenSelectorAt(value: string, end: number): { selector: string; end: number } | null {
+  if (value[end - 1] !== ")") return null;
+  const open = value.lastIndexOf("(", end - 1);
+  if (open <= 0) return null;
+  if (!/^[1-9]\d*(?:[,:-][1-9]\d*)*$/.test(value.slice(open + 1, end - 1))) return null;
+  if (/\s/.test(value[open - 1] ?? "")) return null;
+  return { selector: value.slice(open, end), end: open };
+}
+
+/** The trailing selector and where it starts; `null` for timestamps such as `:12:30:45`. */
+function suffixMatch(raw: string): { selector: string; index: number } | null {
+  const match = LINE_SUFFIX.exec(raw);
+  if (match === null) return null;
+  if (match[0].startsWith(":") && /\d/.test(raw[match.index - 1] ?? "")) return null;
+  return { selector: match[0], index: match.index };
+}
+
 function trim(
   value: string,
   start: number,
@@ -100,17 +211,51 @@ function trim(
   allowSpaces = false,
 ): (PathCandidate & { text: string }) | null {
   while (start < end && (LEADING.includes(value[start] ?? "") || value[start] === "@")) start += 1;
-  while (end > start && TRAILING.includes(value[end - 1] ?? "")) end -= 1;
+  // Keep a closing `)` that ends a numeric selector or closes something inside
+  // the token; strip other punctuation.
+  while (end > start) {
+    const last = value[end - 1] ?? "";
+    if (!TRAILING.includes(last)) break;
+    if (last === ")" && value.lastIndexOf("(", end - 1) >= start) break;
+    end -= 1;
+  }
+  const paren = parenSelectorAt(value, end);
+  if (paren !== null) end = paren.end;
   ({ start, end } = stripEmphasis(value, start, end));
   const raw = value.slice(start, end);
-  const selector = LINE_SUFFIX.exec(raw)?.[0] ?? "";
-  let text = raw.replace(LINE_SUFFIX, "");
+  const found = suffixMatch(raw);
+  const parsedFound = found === null ? null : parsePathSelector(found.selector);
+  let text = parsedFound === null ? raw : raw.slice(0, found!.index);
+  // A selector can sit on the next line (`workflow.ts\n:1-120`): drop the gap.
+  text = text.replace(/\s+$/, "");
   end = start + text.length;
   while (end > start && TRAILING.includes(value[end - 1] ?? "")) end -= 1;
   text = value.slice(start, end);
   if (!isPathLike(text, allowSpaces)) return null;
-  const parsed = selector === "" ? null : parsePathSelector(selector);
+  const parsed = paren === null ? parsedFound : parsePathSelector(paren.selector);
   return { text, start, end, ...(parsed === null ? {} : parsed) };
+}
+
+/** A strict line suffix after whitespace or one newline, e.g. `workflow.ts\n:1-120`. */
+function selectorAfter(text: string, from: number): PathSelector | null {
+  // 编译器 / 日志风格的行列号直接贴在路径后面：`src/a.ts(12,5)`。
+  if (text[from] === "(") {
+    const paren = /^\([1-9]\d*(?:[,:-][1-9]\d*)*\)/.exec(text.slice(from));
+    if (paren === null) return null;
+    if (/[A-Za-z0-9_/\\-]/.test(text[from + paren[0].length] ?? "")) return null;
+    return parsePathSelector(paren[0]);
+  }
+  const gap = /^(?:[ \t]*\r?\n[ \t]*|[ \t]+)/.exec(text.slice(from));
+  if (gap === null) return null;
+  const at = from + gap[0].length;
+  const match = SELECTOR_PREFIX.exec(text.slice(at));
+  if (match === null) return null;
+  // The suffix must not run into a longer token (`:12abc`, `:12/path`), nor be
+  // the first two fields of a timestamp (`file.ts\n:12:30:45`).
+  const after = at + match[0].length;
+  if (/[A-Za-z0-9_./\\-]/.test(text[after] ?? "")) return null;
+  if (text[after] === ":" && /\d/.test(text[after + 1] ?? "")) return null;
+  return parsePathSelector(match[0]);
 }
 
 function overlaps(spans: readonly (readonly [number, number])[], start: number, end: number): boolean {
@@ -190,9 +335,21 @@ export function findPathCandidates(text: string): PathCandidate[] {
     if (out.length > 0 && candidate.start < out[out.length - 1]!.end) continue;
     out.push(candidate);
   }
-  return out.filter(
+  const unique = out.filter(
     (candidate) => !out.some((other) => other !== candidate && pathPrefixOf(candidate.text, other.text)),
   );
+  for (const candidate of unique) {
+    if (candidate.line !== undefined) continue;
+    const parsed = selectorAfter(text, candidate.end);
+    if (parsed === null) continue;
+    candidate.selector = parsed.selector;
+    const { line, endLine, column } = parsed;
+    if (line === undefined) continue;
+    candidate.line = line;
+    if (endLine !== undefined) candidate.endLine = endLine;
+    if (column !== undefined) candidate.column = column;
+  }
+  return unique;
 }
 
 /**

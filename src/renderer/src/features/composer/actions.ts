@@ -9,6 +9,7 @@ import { buildSubmission } from "./composer-tokens.ts";
 import { stopToasts } from "./stop-outcome.ts";
 import { findStudioSlash, handledCommands, type SlashRunResult } from "./studio-slash.ts";
 import { studioSlashCommands } from "./studio-slash-table.ts";
+import { recordSubmittedSlashCommands } from "./slash-usage.ts";
 
 export type Delivery = "steer" | "followUp";
 
@@ -34,7 +35,11 @@ export async function sendDraft(taskId: TaskId, whenBusy: Delivery, t: TFunction
       return;
     }
     // studio 认得这条命令的参数就办完了；不认得（"omp"）时原文照常发给 omp。
-    if (outcome !== "omp") return;
+    if (outcome !== "omp") {
+      // 只在执行成功后记频率（Tab 补全不记；失败会把草稿放回去，再发一次才算一次）。
+      recordSubmittedSlashCommands(text, studioSlashCommands);
+      return;
+    }
   }
   requestStickToBottom(taskId);
   try {
@@ -44,6 +49,8 @@ export async function sendDraft(taskId: TaskId, whenBusy: Delivery, t: TFunction
       ...(submission.files.length > 0 ? { fileIds: submission.files.map((file) => file.id) } : {}),
       whenBusy,
     });
+    // 发给 omp 的 `/命令`（含正文里的 `/skill:名字`）也只在这里记一次：studio 接管的那条在上面已经 return 了。
+    recordSubmittedSlashCommands(text, studioSlashCommands);
   } catch (error) {
     restoreDraft(taskId, draft);
     reportError(t, error, t("msg.sendFailed"));

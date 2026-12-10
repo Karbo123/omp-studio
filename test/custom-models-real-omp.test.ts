@@ -142,6 +142,7 @@ describe.skipIf(!enabled)("自定义模型 × 真实 omp", () => {
         copyOnSelect: true,
         toolHeadsOnly: false,
         groupToolCalls: true,
+        showPreCompactionHistory: true,
         terminalShell: null,
         proxy: null,
         fontSize: 15,

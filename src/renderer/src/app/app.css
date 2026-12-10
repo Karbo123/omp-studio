@@ -1,5 +1,11 @@
 /* 应用外壳样式：全局 reset、顶栏、侧栏列、主区面板、关于对话框的正文。只用 tokens.css 里的变量。 */
 
+/* 选中态的边缘高亮：顶部任务标签的描边和侧栏选中任务行的内描边共用这一个颜色。
+   两处都是"边缘线"，鲜艳程度必须一致；40% 的主题色是肉眼看上去不抢注意力的档位。 */
+:root {
+  --selection-ring: color-mix(in srgb, var(--accent) 40%, transparent);
+}
+
 *,
 *::before,
 *::after {

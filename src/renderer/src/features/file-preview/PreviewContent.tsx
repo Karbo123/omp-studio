@@ -47,6 +47,7 @@ interface ContentProps {
   focusLine?: number | undefined;
   focusEndLine?: number | undefined;
   focusColumn?: number | undefined;
+  focusSeq?: number | undefined;
   onExternal: (() => void) | null;
 }
 
@@ -154,6 +155,7 @@ export function PreviewContent({
   focusLine,
   focusEndLine,
   focusColumn,
+  focusSeq,
   onExternal,
 }: ContentProps) {
   const t = useT();
@@ -184,6 +186,8 @@ export function PreviewContent({
             focusLine={focusLine}
             focusEndLine={focusEndLine}
             focusColumn={focusColumn}
+            focusSeq={focusSeq}
+            showLineNumbers
           />
         );
       return <ImageView src={src} alt={t("preview.imageAlt", { name })} zoom={zoom} imageRef={imageRef} />;
@@ -198,6 +202,8 @@ export function PreviewContent({
             focusLine={focusLine}
             focusEndLine={focusEndLine}
             focusColumn={focusColumn}
+            focusSeq={focusSeq}
+            showLineNumbers
           />
         );
       return <HtmlFrame html={file.text ?? ""} scripts={scripts} title={t("preview.htmlTitle", { name })} />;
@@ -212,6 +218,8 @@ export function PreviewContent({
             focusLine={focusLine}
             focusEndLine={focusEndLine}
             focusColumn={focusColumn}
+            focusSeq={focusSeq}
+            showLineNumbers
           />
         );
       if (isMarkdown && !source) {
@@ -229,6 +237,8 @@ export function PreviewContent({
           focusLine={focusLine}
           focusEndLine={focusEndLine}
           focusColumn={focusColumn}
+          focusSeq={focusSeq}
+          showLineNumbers
         />
       );
   }

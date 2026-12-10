@@ -484,10 +484,11 @@
 .sb-row:active:not([data-selected="true"]) {
   background: var(--bg-active);
 }
-/* 选中的会话跟顶部标签一致：只画完整圆角边缘，不再用低对比底色。 */
+/* 选中的会话跟顶部标签一致：只画完整圆角边缘，不再用低对比底色。
+   描边颜色用 --selection-ring（和顶部标签同一档透明度，见 app.css）。 */
 .sb-row[data-selected="true"] {
   background: transparent;
-  box-shadow: inset 0 0 0 1.5px var(--accent);
+  box-shadow: inset 0 0 0 1.5px var(--selection-ring);
 }
 .sb-row-main {
   display: flex;

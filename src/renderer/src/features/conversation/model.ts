@@ -5,6 +5,7 @@ import type {
   AgentMessage,
   AssistantMessage,
   ToolResultMessage,
+  UserMessage,
 } from "../../../../shared/omp-wire/rpc-wire.generated.ts";
 import { resultText } from "./tool-info.ts";
 
@@ -24,8 +25,17 @@ export interface ToolStep {
 export type Step =
   ToolStep | { kind: "narration"; key: string; text: string } | { kind: "thinking"; key: string; text: string };
 
+/** 开一轮的用户输入：普通消息，或输入框里跑的 `!命令`。 */
+export interface TurnUser {
+  kind: "user" | "bash";
+  text: string;
+  command?: string | undefined;
+  output?: string | undefined;
+}
+
 export interface Turn {
   key: string;
+  user: TurnUser | null;
   steps: Step[];
   answer: string | null;
 }
@@ -60,6 +70,27 @@ function textOf(message: AssistantMessage): string {
     )
     .join("\n\n")
     .trim();
+}
+
+/** 用户消息的正文：omp 的 content 可能是纯文本，也可能是 text / image 块。 */
+function userText(message: UserMessage): string {
+  if (typeof message.content === "string") return message.content;
+  return message.content
+    .flatMap((block) => (block.type === "text" ? [block.text] : []))
+    .join("\n\n")
+    .trim();
+}
+
+function turnUser(message: AgentMessage): TurnUser | null {
+  if (message.role === "user") {
+    if (message.synthetic === true) return null;
+    const text = userText(message);
+    return text === "" ? null : { kind: "user", text };
+  }
+  if (message.role === "bashExecution") {
+    return { kind: "bash", text: `!${message.command}`, command: message.command, output: message.output };
+  }
+  return null;
 }
 
 function buildTurn(group: readonly Entry[], index: number, live: boolean): Turn {
@@ -98,6 +129,7 @@ function buildTurn(group: readonly Entry[], index: number, live: boolean): Turn 
 
   return {
     key: first.message.role === "user" ? first.key : `turn:${index}`,
+    user: turnUser(first.message),
     steps,
     answer: conclusion ? textOf(conclusion.message) : null,
   };

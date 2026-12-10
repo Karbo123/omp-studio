@@ -17,4 +17,8 @@ export const tsp = {
   findPrev: "Previous",
   findNext: "Next",
   findClose: "Close find",
+  preCompactionBanner: "Pre-compaction history below (read-only)",
+  preCompactionPoint: "Compaction point · {tokens} tokens before",
+  preCompactionPointBare: "Compaction point",
+  preCompactionBranchSummary: "Branch summary",
 } satisfies Record<keyof typeof zhCN, MessageEntry>;

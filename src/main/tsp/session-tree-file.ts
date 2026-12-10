@@ -3,9 +3,9 @@
 // 不能拿它们当叶子。omp 往文件里追加的每个消息都挂在当时的叶子下面（实测 omp 18.12.5）。
 // 例外：`/tree` 在进程内移动叶子，移动本身不写文件，下一个新条目出现之前文件看不出来；`LeafOverride` 就是给这段空档用的
 // （studio 自己发起的回溯会记下来，见 TspRunner.rewindTo）。
-import type { SessionTreeNode } from "../../shared/ipc.ts";
+import type { PreCompactionNode, SessionTreeNode } from "../../shared/ipc.ts";
 import { isRecord } from "../../shared/type-guards.ts";
-import { buildSessionTree, userEntryText } from "../tasks/session-tree.ts";
+import { buildSessionTree, userEntryFullText, userEntryText } from "../tasks/session-tree.ts";
 import {
   feedSessionText,
   SessionReaderCache,
@@ -229,6 +229,93 @@ export function findAnswerEntry(
     if (entry.raw["type"] === "message") break;
   }
   return { entryId: answer, atFileLeaf, lastEntryId };
+}
+
+/** 条目里的时间戳（毫秒）；没有或解析不出来为 null。 */
+function entryTimestamp(raw: Record<string, unknown>): number | null {
+  const value = raw["timestamp"];
+  if (typeof value !== "string") return null;
+  const time = Date.parse(value);
+  return Number.isNaN(time) ? null : time;
+}
+
+/** 压缩前历史里的一条：用户消息、正常 AI 文本回复、压缩点或分支摘要；其它条目（工具结果、标签等）返回 null。 */
+function preCompactionNodeOf(entry: SessionEntry): PreCompactionNode | null {
+  const raw = entry.raw;
+  const type = raw["type"];
+  const timestamp = entryTimestamp(raw);
+  if (type === "message") {
+    const user = userEntryFullText(raw);
+    if (user !== null) return user.trim() === "" ? null : { entryId: entry.id, kind: "user", text: user, timestamp };
+    const text = assistantTextBlocks(raw)
+      .map((block) => block.text)
+      .join("\n\n")
+      .trim();
+    return text === "" ? null : { entryId: entry.id, kind: "assistant", text, timestamp };
+  }
+  if (type === "compaction" || type === "branch_summary") {
+    const summary = typeof raw["summary"] === "string" ? raw["summary"] : raw["shortSummary"];
+    const tokensBefore = typeof raw["tokensBefore"] === "number" ? raw["tokensBefore"] : undefined;
+    return {
+      entryId: entry.id,
+      kind: type,
+      text: typeof summary === "string" ? summary : "",
+      timestamp,
+      ...(tokensBefore === undefined ? {} : { tokensBefore }),
+    };
+  }
+  return null;
+}
+
+/**
+ * 当前分支上最后一次压缩之前的历史（getPreCompactionHistory 的数据）。
+ *
+ * 精确边界：`firstKeptEntryId` 之前的节点全要（用户消息 + 正常 AI 文本回复 + 更早的压缩点 / 分支摘要）；
+ * `[firstKeptEntryId, 本次压缩)` 区间只要用户消息——omp 在 `--resume` 之后会重画保留的 AI 回复，
+ * 但不会再画那些轮次的用户卡片，所以补在这里，且跳过该区间的 AI 回复以免重复。
+ * 本次压缩点排在最后，作为"以上是压缩前历史"的分隔。没有压缩过返回空数组。
+ */
+export function preCompactionEntries(
+  entries: readonly SessionEntry[],
+  override?: LeafOverride | null,
+): PreCompactionNode[] {
+  const byId = new Map(entries.map((entry) => [entry.id, entry]));
+  const branch = branchFrom(byId, fileLeafId(entries, override)).toReversed();
+  let latest = -1;
+  for (let index = branch.length - 1; index >= 0; index -= 1) {
+    if ((branch[index] as SessionEntry).raw["type"] === "compaction") {
+      latest = index;
+      break;
+    }
+  }
+  if (latest < 0) return [];
+  const compaction = branch[latest] as SessionEntry;
+  const kept = compaction.raw["firstKeptEntryId"];
+  const keptIndex = typeof kept === "string" ? branch.findIndex((entry) => entry.id === kept) : -1;
+  const cut = keptIndex < 0 ? latest : keptIndex;
+  const nodes: PreCompactionNode[] = [];
+  for (const entry of branch.slice(0, cut)) {
+    const node = preCompactionNodeOf(entry);
+    if (node === null) continue;
+    // 文档要求每一轮合并成一条 AI 文本：同一轮里连续多条助手文本（工具调用之间分开存的）拼成一条，
+    // 用户消息是轮次边界，遇到它就不再合并。
+    const previous = nodes.at(-1);
+    if (node.kind === "assistant" && previous?.kind === "assistant") {
+      previous.text = previous.text === "" ? node.text : `${previous.text}\n\n${node.text}`;
+      continue;
+    }
+    nodes.push(node);
+  }
+  if (keptIndex >= 0) {
+    for (const entry of branch.slice(keptIndex, latest)) {
+      const text = userEntryFullText(entry.raw);
+      if (text === null || text.trim() === "") continue;
+      nodes.push({ entryId: entry.id, kind: "user", text, timestamp: entryTimestamp(entry.raw) });
+    }
+  }
+  const marker = preCompactionNodeOf(compaction);
+  if (marker !== null) nodes.push(marker);
+  return nodes;
 }
 
 /** 条目 id 是不是面板里能打标签的节点：用户消息、压缩点、分支摘要（助手消息等面板不显示，标签也看不到）。 */

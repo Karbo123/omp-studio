@@ -56,7 +56,8 @@ function textBlocks(entry: Record<string, unknown>): string | null {
 }
 
 /** 用户消息的完整文字（不是 omp 注入的 attribution=agent 消息）；不是用户消息返回 null。 */
-function userEntryFullText(entry: Record<string, unknown>): string | null {
+/** 用户消息的完整正文（不含 agent 注入的 attribution 消息）；不是用户消息返回 null。 */
+export function userEntryFullText(entry: Record<string, unknown>): string | null {
   if (entry["type"] !== "message") return null;
   const message = entry["message"];
   if (typeof message !== "object" || message === null) return null;

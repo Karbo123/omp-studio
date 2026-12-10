@@ -35,6 +35,7 @@ import { TspMenuHost } from "./TspHosts.tsx";
 import { showHrefContextMenu } from "./actions.ts";
 import { TspChildren } from "./TspChildren.tsx";
 import { MainFlow } from "./MainFlow.tsx";
+import { PreCompactionHistory } from "./PreCompactionHistory.tsx";
 import { useTaskValue } from "../../store/index.ts";
 import { GoalStrip } from "../goal/GoalStrip.tsx";
 import { TspCtx, TspEndedAtCtx, TspParkedCtx } from "./tsp-context.ts";
@@ -201,6 +202,8 @@ interface SurfaceParts {
   find?: ReactNode;
   /** 对话列右缘的宽度拖拽条（只有 inline 有）。 */
   resizer?: ReactNode;
+  /** main 前面、对话列最开头的内容（压缩前的历史区）。 */
+  head?: ReactNode;
   /** main 后面、对话列末尾的内容（首发气泡，omp 回显前占位）。 */
   tail?: ReactNode;
   mode: "inline" | "screen";
@@ -238,6 +241,7 @@ function SurfaceBody({
   line,
   find,
   resizer,
+  head,
   tail,
   mode,
 }: SurfaceParts) {
@@ -260,6 +264,7 @@ function SurfaceBody({
       >
         <div ref={scroller} className="tsp-scroller" role="log" aria-label={t("tsp.layoutRegion")} tabIndex={0}>
           <div ref={column} className="tsp-column tsp-main" data-role={role}>
+            {head}
             <MainFlow taskId={taskId} sf={sf} ctx={ctx} />
             {tail}
             <div className="tsp-column-end" />
@@ -341,6 +346,7 @@ function InlineSurface({
       column={column}
       surface={surface}
       mode="inline"
+      head={<PreCompactionHistory taskId={taskId} refreshKey={`${lastTurnAt ?? 0}:${turnCount}`} />}
       tail={pendingText !== undefined && !hasUser ? <PendingUser text={pendingText} /> : null}
       line={<ConversationLine taskId={taskId} scroller={scroller} />}
       find={<ConversationFind taskId={taskId} scroller={scroller} column={column} />}

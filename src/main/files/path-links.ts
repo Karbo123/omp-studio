@@ -8,7 +8,7 @@ import { homedir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { ResolvedPathLink } from "../../shared/ipc.ts";
-import { parsePathSelector } from "../../shared/path-links.ts";
+import { LINE_SUFFIX, parsePathSelector, stripPathSelector } from "../../shared/path-links.ts";
 import { assertLocalFilePath } from "../ipc/task-file-path.ts";
 
 const MAX_INPUT = 2048;
@@ -53,7 +53,6 @@ const binaryExtensions: Readonly<Record<string, true>> = {
   ".jar": true,
   ".pyc": true,
 };
-const LINE_SUFFIX = /(?::\d+(?:[-:,]\d+)*(?:-)?(?::raw)?|#L\d+(?:-L?\d+)?(?:-C\d+)?)$/;
 const previewableCache = new Map<string, boolean>();
 
 export interface NormalizePathOptions {
@@ -83,7 +82,7 @@ export function normalizePathInput(input: string, options: NormalizePathOptions)
     value = value.slice(1, -1).trim();
   }
   if (value === "") return null;
-  value = value.replace(LINE_SUFFIX, "");
+  value = stripPathSelector(value);
   if (value === "") return null;
 
   if (/^file:\/\//i.test(value)) {
@@ -168,7 +167,10 @@ async function previewable(file: string, size: number, mtimeMs: number, ext: str
 
 function selectorOf(input: string): Pick<ResolvedPathLink, "line" | "endLine" | "column"> {
   const value = input.trim().replace(/^["'`“‘]|["'`”’]$/g, "");
-  const parsed = parsePathSelector(value.match(LINE_SUFFIX)?.[0] ?? "");
+  const match = LINE_SUFFIX.exec(value);
+  // `file.ts:12:30:45` is a path followed by a timestamp, not `:30:45`.
+  if (match === null || (match[0].startsWith(":") && /\d/.test(value[match.index - 1] ?? ""))) return {};
+  const parsed = parsePathSelector(match[0]);
   return parsed === null
     ? {}
     : {

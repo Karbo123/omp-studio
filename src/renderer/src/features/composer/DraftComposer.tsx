@@ -28,6 +28,8 @@ import { SessionCost } from "./SessionCost.tsx";
 import { FileMenu } from "./FileMenu.tsx";
 import { SlashMenu } from "./SlashMenu.tsx";
 import { draftSlashRunner, useDraftSlashCommandList } from "./use-draft-slash.ts";
+import { studioSlashCommands } from "./studio-slash-table.ts";
+import { recordSubmittedSlashCommands } from "./slash-usage.ts";
 import { useSlashMenu } from "./use-slash-menu.ts";
 import { useAttach } from "./use-attach.ts";
 import { useDraftView } from "./use-draft-view.ts";
@@ -99,6 +101,8 @@ export function DraftComposer({ project }: { project: Project | null }) {
       clearDraft(key);
       try {
         await runStudio();
+        // 只在执行成功后记频率（Tab 补全不记）。
+        recordSubmittedSlashCommands(text, studioSlashCommands);
       } catch (error) {
         restoreDraft(key, current);
         reportError(t, error);
@@ -145,6 +149,8 @@ export function DraftComposer({ project }: { project: Project | null }) {
         if (recordFirstPrompt) clearFirstPrompt(task.id);
         throw error;
       }
+      // 发给 omp 的 `/命令`（含正文里的 `/skill:名字`）在发送成功后记一次。
+      recordSubmittedSlashCommands(text, studioSlashCommands);
       // 第一句话也进项目的输入历史（任务里 ↑ / Ctrl+R 能翻到）；图片、文件占位符不记。
       recordHistory(target, historyText(current));
       clearDraft(key);

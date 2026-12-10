@@ -14,6 +14,9 @@ export const toggles = {
   browser: "Browser window",
   "browser.visible": "Visible",
   "browser.headless": "Background",
+  preCompactionHistory: "Show pre-compaction history",
+  "preCompactionHistory.hint":
+    "Restore the user messages and replies that were compacted away above the compaction point; the conversation line can jump to them",
   prewalk: "Prewalk",
   "prewalk.plan": "Plan with {from}, switch to {to} at the first file edit",
   "prewalk.current": "the current model",

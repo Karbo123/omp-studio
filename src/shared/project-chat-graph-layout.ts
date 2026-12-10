@@ -3,16 +3,17 @@
 // 读法：当前选中任务所在会话在 lane 0，分叉向下方的新 lane 生长；同会话的分叉和跨会话子会话都各自起一条子曲线。
 // 收起一个分叉点 = 隐藏它的全部子孙（含跨会话子分支），曲线和刻度按剩下的轮次重排。
 import type { ProjectChatGraphNode, ProjectChatGraphView } from "./ipc.ts";
-import { sessionBranchSummary } from "./session-branch-layout.ts";
 
 /** 画布四周留白。 */
 export const projectGraphPad = 16;
 /** 相邻两条 lane 的垂直间距。 */
 export const projectGraphLaneHeight = 74;
-/** 曲线拖拽后的最小水平跨度（弧长不会小于它）。 */
-export const projectGraphMinCurveLength = 100;
+/** 自动布局给每条曲线的最小跨度：文档要求 120（放得下刻度与标题）。 */
+const projectGraphMinAutoSpan = 120;
 /** 刻度到曲线水平段两端的统一留白：弯头内侧与末端视觉一致。 */
 export const projectGraphCurveEdgePad = 12;
+/** 同一曲线上相邻刻度之间的最小舒适间距（再挤就分不清是哪一轮了）。 */
+const projectGraphMinTickGap = 12;
 /** 端点圆点半径（画布和标题避让共用）。 */
 export const projectGraphEndpointRadius = 4.5;
 /** 标题在水平段左侧的内边距。 */
@@ -48,6 +49,25 @@ function estimateTitleWidth(title: string): number {
   let width = 0;
   for (const char of title) width += (char.codePointAt(0) ?? 0) >= 0x2e80 ? 11 : 6.2;
   return width;
+}
+
+/** 圆圈旁的摘要最多几个字：中文按 1 个字、其他按半个字算。 */
+const branchSummaryWidth = 5;
+/** 这个码位往上（CJK、全角标点）按一个"字"算，其余按半个。 */
+const wideCharFrom = 0x2e80;
+
+/** 消息 → 节点上的摘要：空白折成一个空格，超过 `width` 个字截断加 "…"。会话图和会话树共用同一套口径。 */
+export function sessionBranchSummary(text: string, width = branchSummaryWidth): string {
+  const flat = text.replace(/\s+/g, " ").trim();
+  let used = 0;
+  let end = 0;
+  for (const char of flat) {
+    const size = (char.codePointAt(0) ?? 0) >= wideCharFrom ? 1 : 0.5;
+    if (used + size > width) return `${flat.slice(0, end)}…`;
+    used += size;
+    end += char.length;
+  }
+  return flat;
 }
 
 export interface ProjectChatGraphPoint {
@@ -502,16 +522,61 @@ export function layoutProjectChatGraph(
     continuation.set(parent, sameSession.find((key) => byKey.get(key)?.onCurrentBranch === true) ?? sameSession[0]);
   }
 
-  // lane：主孩子接父节点的 lane，其余孩子各开一条新 lane。
+  // 兄弟分支按确定性规则排序：主续线 → 活跃同会话 → 非活跃同会话 → 跨会话分叉 → 时间戳 → nodeKey。
+  // 不依赖会话文件里节点的先后（旧文件、跨会话拼进来时顺序不稳定），同一张图每次打开都长得一样。
+  for (const [parent, ids] of children) {
+    const main = continuation.get(parent);
+    const rankOf = (key: string): number => {
+      if (key === main) return 0;
+      const node = byKey.get(key);
+      if (node?.crossSessionFrom !== null && node?.crossSessionFrom !== undefined) return 3;
+      return node?.onCurrentBranch === true ? 1 : 2;
+    };
+    ids.sort((a, b) => {
+      const rank = rankOf(a) - rankOf(b);
+      if (rank !== 0) return rank;
+      const left = byKey.get(a)?.timestamp ?? null;
+      const right = byKey.get(b)?.timestamp ?? null;
+      if (left !== right) {
+        if (left === null) return 1;
+        if (right === null) return -1;
+        return left - right;
+      }
+      return a < b ? -1 : a > b ? 1 : 0;
+    });
+  }
+
+  // lane：主孩子接父节点的 lane，其余孩子的**整棵子树**各占一段连续的 lane 区间。
+  // 这样一条分支的子孙不会被别的分支插在中间（不同会话的颜色不会互相穿插），独立根树也按连通分量紧凑堆叠。
   const lanes = new Map<string, number>();
-  let nextLane = 0;
-  const place = (key: string, lane: number): void => {
-    if (lanes.has(key)) return;
-    lanes.set(key, lane);
+  const lanesNeededCache = new Map<string, number>();
+  const lanesNeeded = (key: string, seen: ReadonlySet<string> = new Set()): number => {
+    const cached = lanesNeededCache.get(key);
+    if (cached !== undefined) return cached;
+    if (seen.has(key)) return 1;
+    const next = new Set(seen);
+    next.add(key);
     const ids = (children.get(key) ?? []).filter((child) => !hidden.has(child));
     const main = continuation.get(key);
-    if (main !== undefined) place(main, lane);
-    for (const child of ids) if (child !== main) place(child, nextLane++);
+    let total = main === undefined ? 1 : lanesNeeded(main, next);
+    for (const child of ids) if (child !== main) total += lanesNeeded(child, next);
+    lanesNeededCache.set(key, total);
+    return total;
+  };
+  const assignLanes = (key: string, base: number, seen: ReadonlySet<string> = new Set()): void => {
+    if (lanes.has(key) || seen.has(key)) return;
+    const next = new Set(seen);
+    next.add(key);
+    lanes.set(key, base);
+    const ids = (children.get(key) ?? []).filter((child) => !hidden.has(child));
+    const main = continuation.get(key);
+    let cursor = base + (main === undefined ? 1 : lanesNeeded(main, next));
+    for (const child of ids) {
+      if (child === main) continue;
+      assignLanes(child, cursor, next);
+      cursor += lanesNeeded(child, next);
+    }
+    if (main !== undefined) assignLanes(main, base, next);
   };
 
   const visibleItems = items.filter((node) => !hidden.has(node.nodeKey));
@@ -520,8 +585,22 @@ export function layoutProjectChatGraph(
     ...roots.filter((node) => currentChain.has(node.sessionId)),
     ...roots.filter((node) => !currentChain.has(node.sessionId)),
   ];
-  for (const node of orderedRoots) place(node.nodeKey, nextLane++);
-  for (const node of visibleItems) if (!lanes.has(node.nodeKey)) place(node.nodeKey, nextLane++);
+  let nextLane = 0;
+  let placed = false;
+  // 独立根树 = 一个连通分量：分量之间留 1 个 lane 的紧凑间隙（不额外摊开，但也不贴在一起）。
+  for (const node of orderedRoots) {
+    if (placed) nextLane += 1;
+    assignLanes(node.nodeKey, nextLane);
+    nextLane += lanesNeeded(node.nodeKey);
+    placed = true;
+  }
+  for (const node of visibleItems) {
+    if (lanes.has(node.nodeKey)) continue;
+    if (placed) nextLane += 1;
+    assignLanes(node.nodeKey, nextLane);
+    nextLane += lanesNeeded(node.nodeKey);
+    placed = true;
+  }
 
   const turnOf = new Map<string, number>();
   const perSessionTurn = new Map<string, number>();
@@ -623,14 +702,26 @@ export function layoutProjectChatGraph(
         y: Math.max(projectGraphPad, projectGraphPad + first.lane * projectGraphLaneHeight + (adjustment.startDy ?? 0)),
       };
     }
+    // 终点高度：只允许在所属 lane 内小幅上下调（超过半个 lane 就会压到相邻轨道上）。
+    const laneY = projectGraphPad + last.lane * projectGraphLaneHeight;
+    const laneSlack = projectGraphLaneHeight * 0.45;
+    const endY = Math.max(projectGraphPad, laneY + Math.min(laneSlack, Math.max(-laneSlack, adjustment.endDy ?? 0)));
+    // 垂直落差会吃掉一段水平长度：60° 斜线的水平投影 + 倒角 + 两端留白。
+    // 跨度必须同时容得下这段落差、所有刻度（至少 minTickGap 间距）和标题，否则刻度会挤在一起、标题宽度算成 0 而消失。
+    const drop = Math.abs(endY - p0.y);
+    const dropSpan =
+      drop / Math.tan(projectGraphFilletAngle) +
+      projectGraphFilletBaseRadius * Math.tan(projectGraphFilletAngle / 2) +
+      2 * projectGraphCurveEdgePad;
+    const tickSpan = 2 * projectGraphCurveEdgePad + Math.max(0, nodeKeys.length - 1) * projectGraphMinTickGap;
     const span = Math.max(
-      projectGraphMinCurveLength,
+      // 文档下界 120：再短就放不下刻度与标题（拖拽另有 projectGraphMinCurveLength 的保底）。
+      projectGraphMinAutoSpan,
       projectGraphCurveWidth(nodeKeys.length) + (adjustment.endDx ?? 0),
+      dropSpan + 60,
+      Math.min(960, tickSpan),
     );
-    const p1 = {
-      x: p0.x + span,
-      y: Math.max(projectGraphPad, projectGraphPad + last.lane * projectGraphLaneHeight + (adjustment.endDy ?? 0)),
-    };
+    const p1 = { x: p0.x + span, y: endY };
     const geometry = buildProjectGraphCurveGeometry(p0, p1);
     const isChild = parentCurve !== null;
     // 刻度只在倒角切点之后的水平段上；左右留白相同，避免弯头内侧显得比末端空。
@@ -709,22 +800,36 @@ export function layoutProjectChatGraph(
   const startOrder = new Map(starts.map((key, index) => [key, index]));
   const curves = [...curveByStart.values()].sort((a, b) => (startOrder.get(a.id) ?? 0) - (startOrder.get(b.id) ?? 0));
 
-  // 同区域标题防重叠：先排激活分支，再排根/长子；次级标题和已有包围盒相交时直接隐藏。
+  // 同区域标题防重叠：先排激活分支，再排根/长子；撞了先翻到曲线另一侧，两侧都撞才隐藏。
   const titleBoxes: { left: number; right: number; top: number; bottom: number }[] = [];
   const titleOrder = [...curves].sort(
     (a, b) => Number(b.active) - Number(a.active) || (startOrder.get(a.id) ?? 0) - (startOrder.get(b.id) ?? 0),
   );
-  for (const curve of titleOrder) {
-    if (curve.titleWidth <= 0 || curve.titleMaxWidth <= 0) continue;
+  const titleBox = (curve: ProjectChatGraphCurve, above: boolean) => {
     const left = curve.titleStartX;
     const right = Math.min(left + curve.titleWidth, curve.p1.x - projectGraphEndpointRadius);
-    const top = curve.titleAbove ? curve.p1.y - 30 : curve.p1.y + 16;
-    const bottom = top + 15;
-    const collides = titleBoxes.some(
-      (box) => left < box.right && right > box.left && top < box.bottom && bottom > box.top,
+    const top = above ? curve.p1.y - 30 : curve.p1.y + 16;
+    return { left, right, top, bottom: top + 15 };
+  };
+  const titleCollides = (box: { left: number; right: number; top: number; bottom: number }) =>
+    titleBoxes.some(
+      (other) => box.left < other.right && box.right > other.left && box.top < other.bottom && box.bottom > other.top,
     );
-    if (collides) curve.titleHidden = true;
-    else titleBoxes.push({ left, right, top, bottom });
+  for (const curve of titleOrder) {
+    if (curve.titleWidth <= 0 || curve.titleMaxWidth <= 0) continue;
+    const primary = titleBox(curve, curve.titleAbove);
+    if (!titleCollides(primary)) {
+      titleBoxes.push(primary);
+      continue;
+    }
+    const flipped = titleBox(curve, !curve.titleAbove);
+    if (!titleCollides(flipped)) {
+      curve.titleAbove = !curve.titleAbove;
+      curve.titleY = curve.p1.y + (curve.titleAbove ? -18 : 18);
+      titleBoxes.push(flipped);
+      continue;
+    }
+    curve.titleHidden = true;
   }
 
   let minX = Number.POSITIVE_INFINITY;

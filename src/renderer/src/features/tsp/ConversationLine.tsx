@@ -4,7 +4,16 @@
 // 元素换掉（重挂载）了再找；滚动时按顶边二分（卡片在页面里按发送顺序排，顶边递增），每帧只读 O(log n) 个矩形。
 // 大纲（2026-11-09）：悬停或键盘聚焦对话线时，刻度左边展开一张大纲，每条消息一行（序号 + 第一行文字），点行同点刻度；
 // 离开 300ms 收起，Esc 收起回到刻度。上一轮 / 下一轮（Ctrl Shift ↑/↓，use-shortcuts → studio 命令）和命令面板"对话大纲"也在这里处理。
-import { useContext, useEffect, useRef, useState, type FocusEvent, type KeyboardEvent, type RefObject } from "react";
+import {
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type FocusEvent,
+  type KeyboardEvent,
+  type RefObject,
+} from "react";
 import type { TaskId } from "../../../../shared/ipc.ts";
 import {
   outlineLabel,
@@ -19,6 +28,8 @@ import { requestLeaveBottom } from "../conversation/scroll-bus.ts";
 import { onStudioCommand } from "../palette/studio-command.ts";
 import { holdLanding, LANDING_MS } from "./landing.ts";
 import { TspParkedCtx } from "./tsp-context.ts";
+import { useSettings } from "../../store/settings-store.ts";
+import { usePreCompactionNodesCached } from "./pre-compaction-store.ts";
 import { useTspDerived } from "./tsp-store.ts";
 
 const NONE: readonly UserMessage[] = [];
@@ -91,7 +102,23 @@ function moveFocus(event: KeyboardEvent<HTMLElement>, container: HTMLElement | n
 export function ConversationLine({ taskId, scroller }: { taskId: TaskId; scroller: RefObject<HTMLElement | null> }) {
   const t = useT();
   const parked = useContext(TspParkedCtx);
-  const messages = useTspDerived(taskId, userMessages, sameUserMessages, USER_MESSAGE_NODES) ?? NONE;
+  const tspMessages = useTspDerived(taskId, userMessages, sameUserMessages, USER_MESSAGE_NODES) ?? NONE;
+  const showHistory = useSettings()?.showPreCompactionHistory ?? true;
+  const historyNodes = usePreCompactionNodesCached(taskId);
+  // 压缩前的用户消息排在 TSP 文档里的消息之前：刻度、上一轮 / 下一轮、大纲和「打开并定位」都覆盖全链路。
+  // 同一段文字在 TSP 里已经画过（本次运行刚压缩过）时只留 TSP 那份，绝不画两遍。
+  const messages = useMemo(() => {
+    if (!showHistory || historyNodes.length === 0) return tspMessages;
+    const live = new Set(tspMessages.map((message) => message.text.trim()));
+    const history: UserMessage[] = [];
+    for (const node of historyNodes) {
+      if (node.kind !== "user") continue;
+      const text = node.text.trim();
+      if (text === "" || live.has(text)) continue;
+      history.push({ id: `history:${node.entryId}`, text });
+    }
+    return history.length === 0 ? tspMessages : [...history, ...tspMessages];
+  }, [historyNodes, showHistory, tspMessages]);
   const [current, setCurrent] = useState(0);
   const stopLanding = useRef<(() => void) | null>(null);
   /** 刚跳到的那条和跳完的 scrollTop：滚动位置没变时它就是"正在读的"（短对话滚不到让它在顶上，按位置算会算成最后一条）。 */
@@ -109,6 +136,12 @@ export function ConversationLine({ taskId, scroller }: { taskId: TaskId; scrolle
   const [dismissed, setDismissed] = useState(false);
   const closeTimer = useRef(0);
   const open = (hovered || focused) && !dismissed;
+
+  // 消息列表换了（接上压缩前历史、多了一轮）：清掉上一次的定位，让高亮和吸底重新算。
+  useEffect(() => {
+    pinned.current = null;
+    shown.current = 0;
+  }, [messages]);
 
   useEffect(() => {
     const el = scroller.current;
@@ -178,24 +211,56 @@ export function ConversationLine({ taskId, scroller }: { taskId: TaskId; scrolle
   jumpRef.current = jump;
 
   // Chat Graph 的「打开并定位」：TSP 消息加载好后按原文找到那一轮，滚过去并闪一下。
+  // 压缩点之前的消息不在 messages 里，去历史区的锚点里找；历史区是异步读出来的，找不到时短暂重试再放弃，
+  // 否则刚打开面板就点定位会把请求清掉、之后历史到了也不跳（2026-12-11 审计 6.4）。
   useEffect(() => {
-    const attempt = () => {
-      if (messages.length === 0) return;
+    let timer = 0;
+    let tries = 0;
+    const attempt = (): boolean => {
+      if (messages.length === 0) return false;
       const needle = pendingMessageFocus(taskId);
-      if (needle === null) return;
+      if (needle === null) return true;
       const index = messages.findIndex(
         (message) =>
           message.text.trim() === needle || message.text.trim().startsWith(needle) || message.text.includes(needle),
       );
+      if (index >= 0) {
+        clearMessageFocus(taskId);
+        jumpRef.current(index);
+        return true;
+      }
+      const el = scroller.current;
+      const anchor =
+        el === null
+          ? null
+          : ([...el.querySelectorAll<HTMLElement>('[data-role="studio.history.user"]')].find((node) => {
+              const text = node.textContent?.trim() ?? "";
+              return text === needle || text.startsWith(needle) || text.includes(needle);
+            }) ?? null);
+      if (el === null || anchor === null) return false;
       clearMessageFocus(taskId);
-      if (index >= 0) jumpRef.current(index);
+      const delta = anchor.getBoundingClientRect().top - el.getBoundingClientRect().top - LANDING_GAP;
+      if (Math.abs(delta) > 0.5) el.scrollTop += delta;
+      flashLanding(anchor);
+      return true;
+    };
+    const retry = () => {
+      if (attempt()) return;
+      tries += 1;
+      if (tries <= 8) timer = window.setTimeout(retry, 150);
+      else clearMessageFocus(taskId);
     };
     const off = onMessageFocusRequest((id) => {
-      if (id === taskId) attempt();
+      if (id !== taskId) return;
+      tries = 0;
+      retry();
     });
-    attempt();
-    return off;
-  }, [messages, taskId]);
+    retry();
+    return () => {
+      off();
+      clearTimeout(timer);
+    };
+  }, [messages, scroller, taskId]);
 
   // 上一轮 / 下一轮、命令面板"对话大纲"。设置页盖着（parked）时不翻页；大纲照开（命令面板先切回对话页）。
   useEffect(

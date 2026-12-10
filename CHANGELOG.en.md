@@ -11,17 +11,26 @@ How to write it:
 ## [Unreleased]
 
 ### Added
-
+- The session graph (formerly Chat Graph): "Show all" is now a toggle button and a new "Auto layout" button clears manual drags and re-packs the graph; the Chinese UI now calls it 会话图.
+- Context details show the full text that the terminal truncated, and clicking an entry copies it with a "Copied" toast.
+- Pre-compaction history is on by default: the user messages and replies that were compacted away appear above the compaction point, and the conversation line can jump to them.
+- Slash-command completion is ordered by how often and how recently you used each command (prefix matches still win).
+- File previews have a line gutter; links with a line range (e.g. `workflow.ts:1-120`) scroll to the first line and highlight the whole range softly.
+- The workflow panel lets you change the trigger mode (keyword / heuristic / semantic / hybrid) and the trigger words; changes apply to the current session immediately.
+- Subagent and workflow transcripts now match the main chat: user bubbles, thinking, tool cards, Markdown and path links.
 - The workflow panel's graph switches between vertical and horizontal layouts, and a Web console button next to the timing stats opens the plugin's console.
 - File paths in conversations copy on click, open with Ctrl (⌘ on mac) + click, and offer Studio or the system default app on right-click; a full file path now wins over its parent folder.
-- The session tree has a new Branches view: one node per user message (the circle is the turn number), forks drawn as one row per branch, collapsible and expandable; clicking a node does what clicking the row does (go back to before that message), and right-click forks, labels, goes back or copies the entry id.
 - A project-level Chat Graph opens from any project folder, task or history session row: sessions in the same folder share one cross-session fork graph, and a right-click can fork after any answer.
 
 ### Fixed
-
+- The session tree and session graph dialogs share one 24px alignment baseline, with no nested scrollbars.
+- The session graph no longer crushes ticks together or loses titles on branches with a large vertical drop.
 - The workflow button in the top bar is hidden when omp-dynamic-workflows is not installed.
 - The selected task tab now uses an accent rounded outline instead of a barely visible background shade.
 - The session tree can now return to a message in the middle of an older branch after a rewind, instead of failing with a generic error.
+
+### Changed
+- The selected task tab and the selected sidebar task now use a 40% accent outline; both share the same colour.
 
 ## [0.13.4] - 2026-12-08
 

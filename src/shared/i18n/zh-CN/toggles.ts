@@ -13,6 +13,8 @@ export const toggles = {
   browser: "浏览器窗口",
   "browser.visible": "可见",
   "browser.headless": "后台",
+  preCompactionHistory: "显示压缩前历史",
+  "preCompactionHistory.hint": "压缩点上方补出被压缩掉的用户消息和 AI 回复，右侧对话线也能跳过去",
   prewalk: "Prewalk",
   "prewalk.plan": "先用 {from} 规划，第一次改文件时换成 {to}",
   "prewalk.current": "当前模型",

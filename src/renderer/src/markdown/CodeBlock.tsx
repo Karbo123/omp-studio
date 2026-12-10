@@ -2,9 +2,9 @@
 // ```svg 和 ```mermaid 围栏闭合后画成图，头部多一个切回源码的按钮。
 // 任务对话区里（CodeQuoteCtx，spec 4.11）复制后面还有"引用到输入框"：围栏闭合后才出现；
 // html / svg / mermaid / markdown 再多一个"在侧栏预览"（CodePreviewCtx，code-preview.ts）。
-import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import type { TaskId } from "../../../shared/ipc.ts";
-import { findPathCandidates } from "../../../shared/path-links.ts";
+import { findPathCandidates, parsePathSelector } from "../../../shared/path-links.ts";
 import { useT } from "../i18n/use-t.ts";
 import { Code, PanelRight, Quote } from "../icons.tsx";
 import { CopyGlyph, useCopy } from "../ui/CopyGlyph.tsx";
@@ -40,6 +40,10 @@ interface CodeBlockProps {
   focusLine?: number | undefined;
   focusEndLine?: number | undefined;
   focusColumn?: number | undefined;
+  /** 文件预览里显示行号栏；对话里的代码块保持原样（false / 缺省）。 */
+  showLineNumbers?: boolean | undefined;
+  /** 同一链接再次点击时递增，强制重新滚动到 focusLine（哪怕行号没变）。 */
+  focusSeq?: number | undefined;
 }
 
 export const CodeBlock = memo(function CodeBlock({
@@ -51,6 +55,8 @@ export const CodeBlock = memo(function CodeBlock({
   focusLine,
   focusEndLine,
   focusColumn,
+  showLineNumbers = false,
+  focusSeq,
 }: CodeBlockProps) {
   const t = useT();
   const { copied, copy } = useCopy();
@@ -76,7 +82,25 @@ export const CodeBlock = memo(function CodeBlock({
   const ready = figure && !failed && (kind === "svg" || mermaidSvg !== null);
   const drawing = ready && (view === undefined ? !showSource : view === "figure");
   const tokens = useHighlighted(code, closed && !drawing ? lang : null);
-  const lines = code.split("\n");
+  const lines = useMemo(() => code.split("\n"), [code]);
+  // 代码块里路径和行号常分两行（`workflow.ts` 换行 `:1-120`）：把下一行的纯行号后缀挂到上一行末尾的路径上。
+  const lineSelectors = useMemo(() => {
+    const selectors: (string | undefined)[] = [];
+    if (taskId === undefined || drawing) return selectors;
+    for (let index = 0; index < lines.length - 1; index += 1) {
+      const line = lines[index] ?? "";
+      const next = (lines[index + 1] ?? "").trim();
+      if (!/^[:#]/.test(next)) continue;
+      const parsed = parsePathSelector(next);
+      if (parsed === null) continue;
+      const candidates = findPathCandidates(line);
+      const last = candidates.at(-1);
+      if (last === undefined || last.selector !== undefined) continue;
+      if (line.slice(last.end).trim() !== "") continue;
+      selectors[index] = next;
+    }
+    return selectors;
+  }, [drawing, lines, taskId]);
   const isDiff = resolveLanguage(lang) === "diff";
   const focusFrom = focusLine ?? 0;
   const focusTo = Math.max(focusFrom, focusEndLine ?? focusFrom);
@@ -84,10 +108,10 @@ export const CodeBlock = memo(function CodeBlock({
 
   useEffect(() => {
     if (focusFrom <= 0 || drawing) return;
-    focusRef.current?.scrollIntoView({ block: "center" });
-  }, [focusFrom, focusTo, code, drawing]);
+    focusRef.current?.scrollIntoView({ block: focusTo - focusFrom <= 15 ? "center" : "start" });
+  }, [focusFrom, focusTo, focusSeq, code, drawing]);
 
-  const lineContent = (line: string, index: number): ReactNode => {
+  const lineContent = (line: string, index: number, extraSelector?: string): ReactNode => {
     if (taskId === undefined || drawing) {
       return tokens?.[index]
         ? tokens[index].map((token, i) => (
@@ -116,7 +140,7 @@ export const CodeBlock = memo(function CodeBlock({
           key={`${index}:${at}`}
           text={line.slice(candidate.start, candidate.end)}
           taskId={taskId}
-          selector={candidate.selector}
+          selector={candidate.selector ?? (at === candidates.length - 1 ? extraSelector : undefined)}
           code
         />,
       );
@@ -188,7 +212,15 @@ export const CodeBlock = memo(function CodeBlock({
       ) : (
         <>
           {failed && <p className="md-figure-note">{t("code.figureFailed")}</p>}
-          <pre className="md-codebody">
+          <pre
+            className="md-codebody"
+            data-line-numbers={showLineNumbers || undefined}
+            style={
+              showLineNumbers
+                ? ({ "--line-gutter-w": `calc(${String(lines.length).length}ch + 16px)` } as CSSProperties)
+                : undefined
+            }
+          >
             <code>
               {lines.map((line, index) => {
                 const focused = focusFrom > 0 && index + 1 >= focusFrom && index + 1 <= focusTo;
@@ -196,13 +228,24 @@ export const CodeBlock = memo(function CodeBlock({
                   <span
                     key={index}
                     ref={index + 1 === focusFrom ? focusRef : undefined}
-                    className={lineClass(line, isDiff)}
+                    className={showLineNumbers ? `${lineClass(line, isDiff)} md-line-row` : lineClass(line, isDiff)}
                     data-line={index + 1}
                     data-focus={focused || undefined}
                     data-column={focused ? focusColumn : undefined}
                   >
-                    {lineContent(line, index)}
-                    {"\n"}
+                    {showLineNumbers ? (
+                      <>
+                        <span className="md-line-num" aria-hidden="true">
+                          {index + 1}
+                        </span>
+                        <span className="md-line-code">{lineContent(line, index, lineSelectors[index])}</span>
+                      </>
+                    ) : (
+                      <>
+                        {lineContent(line, index, lineSelectors[index])}
+                        {"\n"}
+                      </>
+                    )}
                   </span>
                 );
               })}

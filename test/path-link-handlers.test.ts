@@ -44,6 +44,33 @@ describe("conversation path IPC", () => {
     expect(folder).toMatchObject({ kind: "directory", root: 0, relative: "src" });
   });
 
+  it("resolves every selector form against the task cwd", async () => {
+    const [range, columns, parens, plus, hash, raw, crossLine, multi] = await pathLinkHandlers.resolvePathLinks(
+      "t1" as TaskId,
+      [
+        "src/a.ts:2-3",
+        "src/a.ts:2:3",
+        "src/a.ts(2,3)",
+        "src/a.ts:2+3",
+        "src/a.ts#L2-L3",
+        "src/a.ts:raw:2-3",
+        "src/a.ts\n:2-3",
+        "src/a.ts:2-3,7-9",
+      ],
+    );
+    for (const item of [range, columns, parens, plus, hash, raw, crossLine, multi]) {
+      expect(item).toMatchObject({ kind: "file", path: path.join(mocks.cwd, "src", "a.ts") });
+    }
+    expect(range).toMatchObject({ line: 2, endLine: 3 });
+    expect(columns).toMatchObject({ line: 2, column: 3 });
+    expect(parens).toMatchObject({ line: 2, column: 3 });
+    expect(plus).toMatchObject({ line: 2, endLine: 4 });
+    expect(hash).toMatchObject({ line: 2, endLine: 3 });
+    expect(raw).toMatchObject({ line: 2, endLine: 3 });
+    expect(crossLine).toMatchObject({ line: 2, endLine: 3 });
+    expect(multi).toMatchObject({ line: 2, endLine: 3 });
+  });
+
   it("opens an existing path with the OS default app", async () => {
     const file = path.join(mocks.cwd, "src", "a.ts");
     await pathLinkHandlers.openPathWithSystem(file);

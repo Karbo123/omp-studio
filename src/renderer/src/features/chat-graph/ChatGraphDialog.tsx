@@ -1,7 +1,7 @@
 // 项目级 Chat Graph：90vw × 90vh 的曲线画布。宏观看分支曲线，选中分支后在鼠标附近显示轮次刻度；
 // 点击刻度锁定消息卡片，卡片里做分叉、改写提问、就地回退、标签、复制。所有操作仍走既有 IPC，不写 ~/.omp。
-import { useCallback, useEffect, useMemo, useState, type CSSProperties } from "react";
-import type { ForkMode, ProjectChatGraphView, TaskId } from "../../../../shared/ipc.ts";
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import type { ForkMode, ProjectChatGraphNode, ProjectChatGraphView, TaskId } from "../../../../shared/ipc.ts";
 import type {
   ProjectChatGraphCurveAdjustment,
   ProjectChatGraphLayout,
@@ -15,7 +15,7 @@ import {
 import { selectTask, useSelectedTaskId, useTasks } from "../../store/index.ts";
 import { Search } from "../../icons.tsx";
 import { useT } from "../../i18n/use-t.ts";
-import { Button, Checkbox, TextField } from "../../ui/controls.tsx";
+import { Button, TextField } from "../../ui/controls.tsx";
 import { Dialog } from "../../ui/Dialog.tsx";
 import { reportError } from "../../ui/errors.ts";
 import { appendToDraft } from "../composer/draft-store.ts";
@@ -31,6 +31,9 @@ function sessionTitleOf(view: ProjectChatGraphView | null, sessionId: string): s
   const session = view?.sessions.find((item) => item.id === sessionId);
   return projectGraphSessionTitle(session?.title, sessionId.slice(0, 8));
 }
+
+/** 搜索时用的"全展开"：不用每次新建 Set，layout 的 memo 依赖才不会每帧变化。 */
+const noCollapsed: ReadonlySet<string> = new Set();
 
 function ChatGraphDialog({ target, open, onExited }: { target: ChatGraphTarget; open: boolean; onExited(): void }) {
   const t = useT();
@@ -57,10 +60,10 @@ function ChatGraphDialog({ target, open, onExited }: { target: ChatGraphTarget; 
   const [query, setQuery] = useState("");
   const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(new Set());
   const [busy, setBusy] = useState(false);
+  const [busyLabel, setBusyLabel] = useState<string | null>(null);
   const [hovered, setHovered] = useState<ProjectChatGraphLayoutNode | null>(null);
   const [fitToken, setFitToken] = useState(0);
   const [adjustments, setAdjustments] = useState(() => loadCurveAdjustments(target.cwd));
-  const [adjustmentsCwd, setAdjustmentsCwd] = useState(target.cwd);
   const [display, setDisplay] = useState(() => ({ width: window.screen.width, height: window.screen.height }));
 
   useEffect(() => {
@@ -77,20 +80,29 @@ function ChatGraphDialog({ target, open, onExited }: { target: ChatGraphTarget; 
 
   useEffect(() => {
     setAdjustments(loadCurveAdjustments(target.cwd));
-    setAdjustmentsCwd(target.cwd);
   }, [target.cwd]);
 
-  useEffect(() => {
-    if (adjustmentsCwd === target.cwd) saveCurveAdjustments(target.cwd, adjustments);
-  }, [adjustments, adjustmentsCwd, target.cwd]);
+  // 拖拽过程中每帧都会改 adjustments；只有松手（onAdjustCommit）才写 localStorage，拖动不会被磁盘同步拖慢。
+  const adjustmentsRef = useRef(adjustments);
+  adjustmentsRef.current = adjustments;
+  const commitAdjustments = useCallback(() => {
+    saveCurveAdjustments(target.cwd, adjustmentsRef.current);
+  }, [target.cwd]);
 
+  // 连续切目标时只认最后一次请求的结果，慢的那次回来不能覆盖新目标的图。
+  const loadSeq = useRef(0);
   const load = useCallback(
     async (fit = true) => {
+      const seq = loadSeq.current + 1;
+      loadSeq.current = seq;
       setError(null);
       try {
-        setView(await window.studio.getProjectChatGraph(target.cwd));
+        const next = await window.studio.getProjectChatGraph(target.cwd);
+        if (seq !== loadSeq.current) return;
+        setView(next);
         if (fit) setFitToken((token) => token + 1);
       } catch (reason: unknown) {
+        if (seq !== loadSeq.current) return;
         setError(reason);
         setView(null);
       }
@@ -102,8 +114,13 @@ function ChatGraphDialog({ target, open, onExited }: { target: ChatGraphTarget; 
     if (open) void load();
   }, [open, load]);
 
+  // 换目标（另一个项目 / 另一条会话）时清掉上一个目标的搜索、收起和选中状态。
   useEffect(() => {
-    if (open) setShowAll(false);
+    if (!open) return;
+    setShowAll(false);
+    setQuery("");
+    setCollapsed(new Set());
+    setHovered(null);
   }, [open, target.cwd, target.sessionId, target.taskId]);
 
   const focusedTaskId = target.taskId ?? selectedTaskId;
@@ -125,12 +142,23 @@ function ChatGraphDialog({ target, open, onExited }: { target: ChatGraphTarget; 
     [displayView, focusSessionId, showAll],
   );
 
+  // 搜索命中藏在收起的分叉点下面时，只把那几个分叉点临时展开；用户随后手动收起的仍然收起。
+  const [searchExpanded, setSearchExpanded] = useState<ReadonlySet<string>>(noCollapsed);
+  // 用 ref 读 collapsed：只在命中集合变化时重算，用户手动收起的不会被下一次渲染又展开。
+  const collapsedRef = useRef(collapsed);
+  collapsedRef.current = collapsed;
+  const layoutCollapsed = useMemo(() => {
+    if (searchExpanded.size === 0) return collapsed;
+    const next = new Set(collapsed);
+    for (const key of searchExpanded) next.delete(key);
+    return next;
+  }, [collapsed, searchExpanded]);
   const layout = useMemo<ProjectChatGraphLayout | null>(
     () =>
       filteredView === null
         ? null
-        : layoutProjectChatGraph({ ...filteredView, currentSessionId }, collapsed, adjustments),
-    [filteredView, currentSessionId, collapsed, adjustments],
+        : layoutProjectChatGraph({ ...filteredView, currentSessionId }, layoutCollapsed, adjustments),
+    [filteredView, currentSessionId, layoutCollapsed, adjustments],
   );
 
   const titles = useMemo(
@@ -143,12 +171,13 @@ function ChatGraphDialog({ target, open, onExited }: { target: ChatGraphTarget; 
       ),
     [filteredView],
   );
+  // 搜索覆盖全部节点（含收起分支），命中后上面的 layoutCollapsed 会把它们画出来。
   const matched = useMemo(() => {
-    if (layout === null) return null;
+    if (filteredView === null) return null;
     const needle = query.trim().toLocaleLowerCase();
     if (needle === "") return null;
     return new Set(
-      layout.nodes
+      filteredView.nodes
         .filter(
           (node) =>
             (node.fullText ?? node.text).toLocaleLowerCase().includes(needle) ||
@@ -157,32 +186,71 @@ function ChatGraphDialog({ target, open, onExited }: { target: ChatGraphTarget; 
         )
         .map((node) => node.nodeKey),
     );
-  }, [layout, query, titles]);
+  }, [filteredView, query, titles]);
+
+  // 命中集合变了：沿父链往上，把挡住命中的收起分叉点临时展开。
+  useEffect(() => {
+    const current = collapsedRef.current;
+    if (matched === null || matched.size === 0 || current.size === 0 || filteredView === null) {
+      setSearchExpanded(noCollapsed);
+      return;
+    }
+    const byKey = new Map(filteredView.nodes.map((node) => [node.nodeKey, node] as const));
+    const parentSessionOf = new Map(filteredView.sessions.map((session) => [session.id, session.parentId] as const));
+    const parentKeyOf = (node: ProjectChatGraphNode): string | null => {
+      if (node.parentEntryId !== null) return `${node.sessionId}:${node.parentEntryId}`;
+      const parentSession = parentSessionOf.get(node.sessionId) ?? null;
+      return node.crossSessionFrom !== null && parentSession !== null
+        ? `${parentSession}:${node.crossSessionFrom}`
+        : null;
+    };
+    const expanded = new Set<string>();
+    for (const key of matched) {
+      let node = byKey.get(key);
+      let guard = 0;
+      while (node !== undefined && guard < 4096) {
+        if (current.has(node.nodeKey)) expanded.add(node.nodeKey);
+        const parentKey = parentKeyOf(node);
+        node = parentKey === null ? undefined : byKey.get(parentKey);
+        guard += 1;
+      }
+    }
+    setSearchExpanded(expanded);
+  }, [filteredView, matched]);
 
   const run = (
     job: () => Promise<void>,
     failure: "tree.forkFailed" | "tree.chatGraphOpenFailed" | "tree.branchFailed",
+    label: string | null = null,
   ) => {
     if (busy) return;
     setBusy(true);
+    setBusyLabel(label);
     job()
       .catch((reason: unknown) => reportError(t, reason, (detail) => t(failure, { message: detail })))
-      .finally(() => setBusy(false));
+      .finally(() => {
+        setBusy(false);
+        setBusyLabel(null);
+      });
   };
 
   const fork = (node: ProjectChatGraphLayoutNode, include: boolean) => {
     const mode: ForkMode =
       node.kind === "user" ? (include ? "at-entry" : "before-user") : include ? "at-entry" : "before-entry";
-    run(async () => {
-      const result =
-        node.taskId !== null
-          ? await window.studio.forkTask(node.taskId, node.entryId, mode)
-          : await window.studio.forkSession(node.sessionId, node.entryId, mode);
-      if (result.text !== "") appendToDraft(result.task.id, [{ text: result.text }]);
-      refreshHistorySessions();
-      await selectTask(result.task.id);
-      closeChatGraph();
-    }, "tree.forkFailed");
+    run(
+      async () => {
+        const result =
+          node.taskId !== null
+            ? await window.studio.forkTask(node.taskId, node.entryId, mode)
+            : await window.studio.forkSession(node.sessionId, node.entryId, mode);
+        if (result.text !== "") appendToDraft(result.task.id, [{ text: result.text }]);
+        refreshHistorySessions();
+        await selectTask(result.task.id);
+        closeChatGraph();
+      },
+      "tree.forkFailed",
+      t("tree.forking"),
+    );
   };
 
   const openNode = (node: ProjectChatGraphLayoutNode) => {
@@ -209,11 +277,15 @@ function ChatGraphDialog({ target, open, onExited }: { target: ChatGraphTarget; 
   const branch = (node: ProjectChatGraphLayoutNode, include: boolean, summarize: boolean) => {
     const taskId = node.taskId;
     if (taskId === null) return;
-    run(async () => {
-      await branchToNodeAt(taskId, node.entryId, include, summarize);
-      await selectTask(taskId);
-      closeChatGraph();
-    }, "tree.branchFailed");
+    run(
+      async () => {
+        await branchToNodeAt(taskId, node.entryId, include, summarize);
+        await selectTask(taskId);
+        closeChatGraph();
+      },
+      "tree.branchFailed",
+      summarize ? t("tree.summarizing") : null,
+    );
   };
 
   const label = async (node: ProjectChatGraphLayoutNode, next: string | null) => {
@@ -230,6 +302,13 @@ function ChatGraphDialog({ target, open, onExited }: { target: ChatGraphTarget; 
 
   const toggleCollapse = useCallback((nodeKey: string) => {
     setHovered(null);
+    // 手动收起优先：先去掉搜索时临时展开的记号。
+    setSearchExpanded((current) => {
+      if (!current.has(nodeKey)) return current;
+      const next = new Set(current);
+      next.delete(nodeKey);
+      return next;
+    });
     setCollapsed((current) => {
       const next = new Set(current);
       if (next.has(nodeKey)) next.delete(nodeKey);
@@ -239,21 +318,24 @@ function ChatGraphDialog({ target, open, onExited }: { target: ChatGraphTarget; 
     setFitToken((token) => token + 1);
   }, []);
 
-  const adjust = (curveId: string, adjustment: ProjectChatGraphCurveAdjustment) => {
+  const adjust = useCallback((curveId: string, adjustment: ProjectChatGraphCurveAdjustment) => {
     setAdjustments((current) => ({ ...current, [curveId]: adjustment }));
-  };
+  }, []);
 
-  const resetLayout = () => {
+  /** 自动布局：清掉所有手动拖拽偏移，按紧凑无重叠的规则重排并居中适应屏幕。 */
+  const autoLayout = () => {
     setAdjustments({});
+    saveCurveAdjustments(target.cwd, {});
     setFitToken((token) => token + 1);
   };
 
+  // 头部轮次计数按全部节点算，不受收起 / 搜索影响。
   const count =
-    layout === null
+    filteredView === null
       ? null
       : t("tree.chatGraphCount", {
-          sessions: filteredView?.sessions.length ?? 0,
-          turns: layout.nodes.filter((node) => node.kind === "user").length,
+          sessions: filteredView.sessions.length,
+          turns: filteredView.nodes.filter((node) => node.kind === "user").length,
         });
 
   return (
@@ -287,18 +369,20 @@ function ChatGraphDialog({ target, open, onExited }: { target: ChatGraphTarget; 
             leading={<Search size={14} />}
             onChange={setQuery}
           />
-          <Checkbox
-            checked={focusSessionId === null ? true : showAll}
-            disabled={focusSessionId === null}
+          <Button
+            variant={focusSessionId === null || showAll ? undefined : "quiet"}
+            size="sm"
             testId="chat-graph-show-all"
-            onChange={(next) => {
-              setShowAll(next);
+            aria-pressed={focusSessionId === null ? true : showAll}
+            disabled={focusSessionId === null}
+            onClick={() => {
+              setShowAll((current) => !current);
               setHovered(null);
               setFitToken((token) => token + 1);
             }}
           >
             {t("tree.chatGraphShowAll")}
-          </Checkbox>
+          </Button>
           <Button
             variant="quiet"
             size="sm"
@@ -311,11 +395,11 @@ function ChatGraphDialog({ target, open, onExited }: { target: ChatGraphTarget; 
           <Button
             variant="quiet"
             size="sm"
-            testId="chat-graph-reset"
-            disabled={Object.keys(adjustments).length === 0}
-            onClick={resetLayout}
+            testId="chat-graph-auto-layout"
+            disabled={layout === null || layout.curves.length === 0}
+            onClick={autoLayout}
           >
-            {t("tree.chatGraphReset")}
+            {t("tree.chatGraphAutoLayout")}
           </Button>
           <Button
             variant="quiet"
@@ -349,10 +433,12 @@ function ChatGraphDialog({ target, open, onExited }: { target: ChatGraphTarget; 
             matched={matched}
             collapsed={collapsed}
             busy={busy}
+            busyLabel={busyLabel}
             fitToken={fitToken}
             adjustments={adjustments}
             sessionTitleOf={(sessionId) => sessionTitleOf(filteredView, sessionId)}
             onAdjust={adjust}
+            onAdjustCommit={commitAdjustments}
             onFork={fork}
             onOpen={openNode}
             onBranch={branch}
@@ -362,6 +448,11 @@ function ChatGraphDialog({ target, open, onExited }: { target: ChatGraphTarget; 
           />
         )}
         <p className="chat-graph-hint" data-testid="chat-graph-hint">
+          {matched !== null && matched.size === 0 && (
+            <span className="chat-graph-skipped" data-testid="chat-graph-no-match">
+              {t("tree.noMatch")}
+            </span>
+          )}
           {view !== null && view.skippedSessions > 0 && (
             <span className="chat-graph-skipped">{t("tree.chatGraphSkipped", { count: view.skippedSessions })}</span>
           )}

@@ -423,18 +423,30 @@ button.usage-context:hover,
   overflow-y: auto;
   scrollbar-gutter: auto;
 }
+/* 上下文浮层自己不再滚：滚动条只出现在左右两栏内部（详情展开时是左侧展开的那个条目内容框），
+ * 浮层最右侧「本会话用量」的边缘绝不出现滚动条。 */
+.usage-context-anchor .ui-popover.ctx-popover {
+  overflow: hidden;
+}
 /* 上下文浮层：右边一栏是构成（模型用量在构成上方），点「查看内容」向左展开详情。
- * 高度随内容自适应，两栏共用 .ui-popover 这一个滚动容器。 */
+ * 两栏各自在自己内部滚，高度不超过浮层的可用高度（浮层 padding 上下各一份）。 */
 .ctx-pop {
   display: flex;
+  flex: 1 1 auto;
   align-items: stretch;
   min-width: 0;
+  min-height: 0;
+  max-height: calc(min(92vh, var(--fit-room, 92vh)) - 2 * var(--space-1-5));
 }
 .ctx-pop-main {
   display: flex;
   flex: 1 1 360px;
   flex-direction: column;
   min-width: 0;
+  min-height: 0;
+  /* 极端小视口下由自己滚，上限跟 .ctx-pop 一致（文档要求的 inherit）。 */
+  max-height: inherit;
+  overflow-y: auto;
 }
 .ctx-pop-usage {
   border-bottom: 1px solid var(--border-subtle);
@@ -445,7 +457,9 @@ button.usage-context:hover,
   flex-direction: column;
   gap: var(--space-2);
   min-width: 0;
+  min-height: 0;
   padding: var(--space-2);
+  overflow: hidden;
   border-right: 1px solid var(--border-subtle);
 }
 .ctx-detail-head {
@@ -461,8 +475,11 @@ button.usage-context:hover,
 }
 .ctx-detail-list {
   display: flex;
+  flex: 1 1 auto;
   flex-direction: column;
   gap: var(--space-1);
+  min-height: 0;
+  overflow-y: auto;
 }
 /* 六类的颜色：同一套主题图表色（--chart-1..6），亮度由主题保证；未知类别沿用强调色。 */
 .ctx-detail-cat {
@@ -531,15 +548,55 @@ button.usage-context:hover,
   display: flex;
   flex-direction: column;
   gap: var(--space-1);
+  padding: var(--space-1);
+  margin: calc(-1 * var(--space-1));
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+}
+.ctx-detail-entry:hover,
+.ctx-detail-entry:focus-visible {
+  background: var(--bg-hover);
+  border-color: var(--border);
+}
+.ctx-detail-entry:focus-visible {
+  outline: none;
+}
+.ctx-detail-entry-head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
 }
 .ctx-detail-entry-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
   font-size: var(--fs-xs);
   font-weight: var(--fw-medium);
   color: var(--ctx-color);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* 复制图标平时不占视线，悬停 / 聚焦时才露出来。 */
+.ctx-detail-entry-copy {
+  flex: none;
+  color: var(--text-3);
+  opacity: 0;
+  transition: opacity var(--dur-fast) var(--ease-out);
+}
+.ctx-detail-entry:hover .ctx-detail-entry-copy,
+.ctx-detail-entry:focus-visible .ctx-detail-entry-copy,
+.ctx-detail-entry[data-copied] .ctx-detail-entry-copy {
+  opacity: 1;
+}
+.ctx-detail-entry[data-copied] .ctx-detail-entry-copy {
+  color: var(--st-done);
 }
 .ctx-detail-entry pre {
+  max-height: min(36vh, 320px);
   padding: var(--space-2);
   margin: 0;
+  overflow-y: auto;
   font-family: var(--font-mono);
   font-size: var(--fs-xs);
   line-height: var(--lh-xs);

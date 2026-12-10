@@ -74,13 +74,14 @@
   background: transparent;
 }
 
-/* 选中标签：完整圆角矩形描边，四条边同色同粗；不填底色，只靠轮廓区分。 */
+/* 选中标签：完整圆角矩形描边，四条边同色同粗；不填底色，只靠轮廓区分。
+   描边颜色用 --selection-ring（和侧栏选中行同一档透明度，见 app.css）。 */
 .task-tab[data-active]::before {
   position: absolute;
   inset: 0;
   box-sizing: border-box;
   content: "";
-  border: 1.5px solid var(--accent);
+  border: 1.5px solid var(--selection-ring);
   border-radius: var(--radius-md);
   pointer-events: none;
 }

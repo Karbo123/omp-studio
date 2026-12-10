@@ -15,6 +15,8 @@ interface PopoverProps {
   label: string;
   /** confirm：行内确认（宽 300、最小 280，标题 / 正文 / 按钮用 .ui-pop-*）。 */
   kind?: "confirm" | undefined;
+  /** 额外的类名：调用方要单独改这一个浮层的布局（如上下文浮层的 .ctx-popover）。 */
+  className?: string | undefined;
 }
 
 /** 浮层离可见区域（最近的裁剪祖先，一般是主区面板）边缘至少留这么多。 */
@@ -81,7 +83,7 @@ export function useFitInside(ref: RefObject<HTMLElement | null>, open: boolean):
 /** 已打开的浮层，后开的在后面。 */
 const openStack: { close(): void }[] = [];
 
-export function Popover({ open, onClose, children, width, align = "start", label, kind }: PopoverProps) {
+export function Popover({ open, onClose, children, width, align = "start", label, kind, className }: PopoverProps) {
   const ref = useRef<HTMLDivElement>(null);
   const presence = usePresence(open);
   const onCloseRef = useRef(onClose);
@@ -130,7 +132,7 @@ export function Popover({ open, onClose, children, width, align = "start", label
   return (
     <div
       ref={ref}
-      className="ui-popover"
+      className={className === undefined ? "ui-popover" : `ui-popover ${className}`}
       data-kind={kind}
       role="dialog"
       aria-label={label}
