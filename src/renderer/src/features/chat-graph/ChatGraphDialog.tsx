@@ -196,7 +196,12 @@ function ChatGraphDialog({ target, open, onExited }: { target: ChatGraphTarget; 
         taskId = task.id;
         await selectTask(taskId);
       }
-      requestMessageFocus(taskId, node.fullText ?? node.text);
+      // AI Output 可能由多段正常文本合并而成；用第一段定位到对应的 TSP 回答卡片。
+      const focusText =
+        node.kind === "assistant"
+          ? ((node.fullText ?? node.text).split("\n\n")[0] ?? node.text)
+          : (node.fullText ?? node.text);
+      requestMessageFocus(taskId, focusText);
       closeChatGraph();
     }, "tree.chatGraphOpenFailed");
   };
