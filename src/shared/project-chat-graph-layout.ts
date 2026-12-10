@@ -159,7 +159,7 @@ export function projectGraphCurveWidth(turns: number): number {
   return Math.min(640, Math.max(120, 80 + 28 * Math.sqrt(Math.max(1, turns))));
 }
 
-/** 分叉阶跃的横向宽度：S 弯结束后剩下的水平段用来放刻度和标题。 */
+/** 分叉阶跃的横向宽度：半段 tanh 结束后剩下的水平段用来放刻度和标题。 */
 export function projectGraphCurveStepWidth(span: number): number {
   return Math.min(160, Math.max(48, span * 0.42));
 }
@@ -179,7 +179,7 @@ export interface ProjectGraphCurveGeometry {
 }
 
 /**
- * 一条分支的几何：先一段水平切线的 S 形阶跃到目标 lane，再保持水平到终点。
+ * 一条分支的几何：先一段以约 60° 切出的半段 tanh 阶跃到目标 lane，再保持水平到终点。
  * 根曲线 / 同 lane 曲线没有阶跃，整条都是水平线。
  */
 export function buildProjectGraphCurveGeometry(
@@ -208,7 +208,14 @@ export function buildProjectGraphCurveGeometry(
 
   const stepWidth = projectGraphCurveStepWidth(span);
   const stepEnd = { x: p0.x + stepWidth, y: p1.y };
-  const c1 = { x: p0.x + stepWidth * 0.36, y: p0.y };
+  // 只取 tanh 第一象限：在分叉点以约 60° 直接切出，随后收敛为水平。
+  // c1 沿固定斜率 sqrt(3) 放在起点切线方向；无论跨度/高度差如何，起点角度都不变。
+  const direction = Math.sign(p1.y - p0.y);
+  const tangentLength = Math.min(stepWidth * 0.5, Math.abs(p1.y - p0.y) / Math.sqrt(3));
+  const c1 = {
+    x: p0.x + Math.max(0.001, tangentLength),
+    y: p0.y + direction * Math.max(0.001, tangentLength) * Math.sqrt(3),
+  };
   const c2 = { x: stepEnd.x - stepWidth * 0.36, y: p1.y };
   const step: ProjectChatGraphCubic = { p0, c1, c2, p1: stepEnd, length: 0, samples: [] };
   const stepSamples = 32;
@@ -474,7 +481,10 @@ export function layoutProjectChatGraph(
     });
 
     // 标题贴着阶跃结束处，放在弯头的内侧：向下弯放线上方，向上弯 / 水平放线下方。
-    const titleFull = sessionById.get(first.sessionId)?.title?.trim() || first.sessionId.slice(0, 8);
+    const rawTitle = sessionById.get(first.sessionId)?.title?.trim() || first.sessionId.slice(0, 8);
+    // omp 标题槽可能以图标/格式字符开头；浏览器对无字形字符会画 tofu。
+    const titleFull =
+      rawTitle.replace(/^[\s\p{Cc}\p{Cf}\p{Co}]+/u, "").replace(/^\uFFFD+/u, "") || first.sessionId.slice(0, 8);
     let title = "";
     let titleWidth = 0;
     for (const char of titleFull) {
@@ -492,8 +502,7 @@ export function layoutProjectChatGraph(
       titleWidth = 48;
     }
     const titleX = geometry.flatStartX + 8;
-    // 24px 让开会跨过水平线的最长刻度（选中态 22px，两侧各 11px）。
-    const titleY = p0.y < p1.y ? p1.y - 24 : p1.y + 24;
+    const titleY = p0.y < p1.y ? p1.y - 18 : p1.y + 18;
     const curve: ProjectChatGraphCurve = {
       id: startKey,
       sessionId: first.sessionId,

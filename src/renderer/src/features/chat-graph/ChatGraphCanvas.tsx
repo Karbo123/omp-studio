@@ -84,7 +84,6 @@ export function ChatGraphCanvas(props: ChatGraphCanvasProps) {
   const [viewport, setViewport] = useState<Viewport>({ x: 0, y: 0, zoom: 1 });
   const [pointer, setPointer] = useState<ProjectChatGraphPoint | null>(null);
   const [hoverTick, setHoverTick] = useState<string | null>(null);
-  const [hoverCurve, setHoverCurve] = useState<string | null>(null);
   const [hoverHandle, setHoverHandle] = useState<{ curveId: string; end: "start" | "end" } | null>(null);
   const [selectedCurve, setSelectedCurve] = useState<string | null>(null);
   const [selectedTick, setSelectedTick] = useState<string | null>(null);
@@ -282,24 +281,6 @@ export function ChatGraphCanvas(props: ChatGraphCanvasProps) {
     setPointer(graph);
     const rect = container.current?.getBoundingClientRect();
     if (rect === undefined) return;
-    // 端点显隐按到曲线的实际距离，而不是依赖透明命中路径的 pointerenter：
-    // 曲线只有 2px，鼠标从旁边靠近时也能稳定出现端点。
-    let nextHoverCurve: string | null = null;
-    let bestCurveDistance = 12 / viewport.zoom;
-    for (const curve of props.layout.curves) {
-      let distanceToCurve = Number.POSITIVE_INFINITY;
-      for (let index = 0; index <= 16; index += 1) {
-        distanceToCurve = Math.min(
-          distanceToCurve,
-          distance(graph, projectGraphPointAtLength(curve, (curve.length * index) / 16)),
-        );
-      }
-      if (distanceToCurve <= bestCurveDistance) {
-        bestCurveDistance = distanceToCurve;
-        nextHoverCurve = curve.id;
-      }
-    }
-    setHoverCurve((current) => (current === nextHoverCurve ? current : nextHoverCurve));
     let nextHandle: { curveId: string; end: "start" | "end" } | null = null;
     let bestHandle = handleRadius / viewport.zoom;
     for (const curve of props.layout.curves) {
@@ -349,7 +330,6 @@ export function ChatGraphCanvas(props: ChatGraphCanvasProps) {
     if (pan.current !== null || handleDrag !== null) return;
     setPointer(null);
     setHoverTick(null);
-    setHoverCurve(null);
     setHoverHandle(null);
   };
 
@@ -530,7 +510,7 @@ export function ChatGraphCanvas(props: ChatGraphCanvasProps) {
                 <text
                   className="chat-graph-session-title"
                   x={curve.flatStartX + 8 / viewport.zoom}
-                  y={curve.p1.y + (curve.p0.y < curve.p1.y ? -24 : 24) / viewport.zoom}
+                  y={curve.p1.y + (curve.p0.y < curve.p1.y ? -18 : 18) / viewport.zoom}
                   fontSize={11 / viewport.zoom}
                   fill={sessionColor(curve.colorIndex)}
                   opacity={opacity}
@@ -564,45 +544,41 @@ export function ChatGraphCanvas(props: ChatGraphCanvasProps) {
                     />
                   );
                 })}
-                {(isSelected ||
-                  hoverCurve === curve.id ||
-                  hoverHandle?.curveId === curve.id ||
-                  handleDrag?.curveId === curve.id) &&
-                  (["start", "end"] as const).map((end) => {
-                    const point = end === "start" ? curve.p0 : curve.p1;
-                    const hot = hoverHandle?.curveId === curve.id && hoverHandle.end === end;
-                    const cursor = end === "start" && curve.parentCurveId !== null ? "ew-resize" : "grab";
-                    return (
-                      <g key={`handle-${curve.id}-${end}`}>
-                        <circle
-                          cx={point.x}
-                          cy={point.y}
-                          r={(hot ? 6 : 4.5) / viewport.zoom}
-                          fill="var(--bg-overlay)"
-                          stroke={sessionColor(curve.colorIndex)}
-                          strokeWidth={2 / viewport.zoom}
-                          pointerEvents="none"
-                          data-testid="chat-graph-handle"
-                          data-curve-id={curve.id}
-                          data-end={end}
-                        />
-                        {/* 透明热区比圆点大：按下即进入端点拖拽，不再落到画布平移。 */}
-                        <circle
-                          cx={point.x}
-                          cy={point.y}
-                          r={handleHitRadius / viewport.zoom}
-                          fill="transparent"
-                          pointerEvents="all"
-                          data-graph-interactive
-                          data-testid="chat-graph-handle-hit"
-                          data-curve-id={curve.id}
-                          data-end={end}
-                          style={{ cursor }}
-                          onPointerDown={(event) => startHandle(event, curve, end)}
-                        />
-                      </g>
-                    );
-                  })}
+                {(["start", "end"] as const).map((end) => {
+                  const point = end === "start" ? curve.p0 : curve.p1;
+                  const hot = hoverHandle?.curveId === curve.id && hoverHandle.end === end;
+                  const cursor = end === "start" && curve.parentCurveId !== null ? "ew-resize" : "grab";
+                  return (
+                    <g key={`handle-${curve.id}-${end}`} opacity={opacity}>
+                      <circle
+                        cx={point.x}
+                        cy={point.y}
+                        r={(hot ? 6 : 4.5) / viewport.zoom}
+                        fill="var(--bg-overlay)"
+                        stroke={sessionColor(curve.colorIndex)}
+                        strokeWidth={2 / viewport.zoom}
+                        pointerEvents="none"
+                        data-testid="chat-graph-handle"
+                        data-curve-id={curve.id}
+                        data-end={end}
+                      />
+                      {/* 透明热区比圆点大：按下即进入端点拖拽，不再落到画布平移。 */}
+                      <circle
+                        cx={point.x}
+                        cy={point.y}
+                        r={handleHitRadius / viewport.zoom}
+                        fill="transparent"
+                        pointerEvents="all"
+                        data-graph-interactive
+                        data-testid="chat-graph-handle-hit"
+                        data-curve-id={curve.id}
+                        data-end={end}
+                        style={{ cursor }}
+                        onPointerDown={(event) => startHandle(event, curve, end)}
+                      />
+                    </g>
+                  );
+                })}
               </g>
             );
           })}

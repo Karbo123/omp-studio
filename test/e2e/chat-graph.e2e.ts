@@ -267,10 +267,7 @@ for (const viewport of [
       expect(await rootCurve.getAttribute("data-color-index")).toBe(await oldBranch.getAttribute("data-color-index"));
       await expect(rootCurve.locator("path.chat-graph-curve")).not.toHaveAttribute("stroke-dasharray");
       await expect(oldBranch.locator("path.chat-graph-curve")).toHaveAttribute("stroke-dasharray", /.+/);
-      // 悬停曲线即显示两个端点，且端点上覆盖更大的透明拖拽热区。
-      const curveBox = await rootCurve.locator("path").first().boundingBox();
-      expect(curveBox).not.toBeNull();
-      await page.mouse.move(curveBox!.x + 8, curveBox!.y + curveBox!.height / 2);
+      // 端点常态可见，并覆盖更大的透明拖拽热区。
       const handles = rootCurve.getByTestId("chat-graph-handle");
       const handleHits = rootCurve.getByTestId("chat-graph-handle-hit");
       await expect(handles).toHaveCount(2);

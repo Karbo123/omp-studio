@@ -203,8 +203,8 @@ describe("layoutProjectChatGraph", () => {
     expect(root.title).toBe("s1");
     expect(child.title).toBe("s2");
     expect(child.titleX).toBeCloseTo(child.flatStartX + 8, 6);
-    expect(root.titleY).toBeCloseTo(root.p1.y + 24, 6);
-    expect(child.titleY).toBeCloseTo(child.p1.y - 24, 6);
+    expect(root.titleY).toBeCloseTo(root.p1.y + 18, 6);
+    expect(child.titleY).toBeCloseTo(child.p1.y - 18, 6);
     expect(child.titleWidth).toBeGreaterThan(0);
     expect(projectGraphCurvePath(child)).toContain(`L ${child.p1.x} ${child.p1.y}`);
     // 跨会话 fork 的两个 session 都是激活路径：实线、不同颜色。
@@ -321,13 +321,30 @@ describe("layoutProjectChatGraph", () => {
 });
 
 describe("project graph curve geometry", () => {
-  it("分叉几何：S 形阶跃结束后接水平段，弧长采样覆盖整条路径", () => {
+  it("分叉几何：tanh 半段以约 60° 切出，结束后接水平段", () => {
     const geometry = buildProjectGraphCurveGeometry({ x: 0, y: 100 }, { x: 200, y: 0 });
     expect(geometry.flatStartX).toBeCloseTo(projectGraphCurveStepWidth(200), 6);
     expect(geometry.flatStartX).toBeGreaterThan(0);
     expect(geometry.length).toBeGreaterThan(200);
     expect(geometry.samples.at(-1)?.point).toEqual({ x: 200, y: 0 });
     expect(geometry.samples.some((sample) => sample.point.y === 0)).toBe(true);
+    const startAngle = Math.atan2(100 - geometry.c1.y, geometry.c1.x) * (180 / Math.PI);
+    expect(startAngle).toBeCloseTo(60, 4);
+    // 改变终点跨度/高度差，起点切线仍固定为 60°。
+    const dragged = buildProjectGraphCurveGeometry({ x: 0, y: 100 }, { x: 500, y: 30 });
+    expect(Math.atan2(100 - dragged.c1.y, dragged.c1.x) * (180 / Math.PI)).toBeCloseTo(60, 4);
+  });
+
+  it("标题去掉无字形的私有区/格式前缀，避免首字符 tofu", async () => {
+    const view = await graph();
+    const layout = layoutProjectChatGraph({
+      ...view,
+      sessions: view.sessions.map((session) =>
+        session.id === "s1" ? { ...session, title: "\u{F0219}\uE000Graph" } : { ...session, title: "\u200B\uFFFDNode" },
+      ),
+    });
+    expect(layout.curves.find((curve) => curve.sessionId === "s1")?.title).toBe("Graph");
+    expect(layout.curves.find((curve) => curve.sessionId === "s2")?.title).toBe("Node");
   });
 
   it("悬停刻度高度按水平距离高斯衰减：最近最高、两侧逐渐变短", () => {
