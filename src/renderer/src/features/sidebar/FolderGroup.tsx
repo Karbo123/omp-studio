@@ -5,7 +5,7 @@
 import { useRef } from "react";
 import type { Project, TaskId } from "../../../../shared/ipc.ts";
 import { dotKind, visibleItems, type SidebarFolder } from "../../../../shared/ui/sidebar-model.ts";
-import { Branch, Dots, Plus } from "../../icons.tsx";
+import { ChatGraph, Dots, Plus } from "../../icons.tsx";
 import { openChatGraph } from "../chat-graph/chat-graph-store.ts";
 import { IconButton } from "../../ui/controls.tsx";
 import { anchorBelow, type MenuAnchor } from "../../ui/Menu.tsx";
@@ -188,7 +188,7 @@ export function FolderGroup(props: FolderGroupProps) {
             openChatGraph(folder.cwd, folder.label);
           }}
         >
-          <Branch />
+          <ChatGraph />
         </IconButton>
       </div>
       <Reveal open={open}>

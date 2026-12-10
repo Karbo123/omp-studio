@@ -4,7 +4,7 @@ import { useRef, useState } from "react";
 import type { TaskId } from "../../../../shared/ipc.ts";
 import type { ProjectChatGraphLayoutNode } from "../../../../shared/project-chat-graph-layout.ts";
 import { useTaskIdle, useTaskRunning } from "../../store/tasks-store.ts";
-import { Close, CopyIcon, Dots, Tag } from "../../icons.tsx";
+import { Close, CopyIcon, Dots, Rewind, Tag } from "../../icons.tsx";
 import { useT } from "../../i18n/use-t.ts";
 import { Badge, Button, IconButton, TextField } from "../../ui/controls.tsx";
 import { Menu, type MenuAnchor, type MenuEntry } from "../../ui/Menu.tsx";
@@ -182,6 +182,7 @@ export function ChatGraphCard({
       )}
       <div className="chat-graph-card-actions">
         <SplitAction
+          icon={<Rewind size={14} />}
           label={t("tree.rewindInclude")}
           tip={t("tree.rewindIncludeTip")}
           excludeLabel={t("tree.rewindExclude")}

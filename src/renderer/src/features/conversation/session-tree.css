@@ -17,7 +17,7 @@
   position: relative;
   display: flex;
   align-items: center;
-  gap: var(--space-3);
+  gap: var(--space-2);
   height: var(--row-menu);
   padding: 0 var(--space-2) 0 calc(var(--space-3) + var(--indent, 0) * var(--space-4));
   border-radius: var(--radius-md);
@@ -53,27 +53,47 @@
 .tree-row[data-active="true"]::before {
   opacity: 1;
 }
+/* Turn 行的主题高亮条和左侧轨道共用同一条 X 轴：高亮直接覆盖点亮这一行的轨道段。 */
+.tree-row[data-turn]::before {
+  left: calc(var(--space-2) + var(--indent, 0) * var(--space-4));
+  top: 0;
+  bottom: 0;
+  width: 3px;
+  height: auto;
+  margin-top: 0;
+  border-radius: var(--radius-pill);
+  z-index: 2;
+}
 /* 同一个 Turn 的 User Input + AI Output 用左侧竖线连起来；Turn 标签只在 User Input 的左上角出现。 */
 .tree-row[data-turn] {
   padding-left: calc(var(--space-3) + var(--indent, 0) * var(--space-4) + var(--space-2));
 }
 .tree-row[data-turn-start] {
-  margin-top: 14px;
+  margin-top: 18px;
 }
 .tree-turn-rail {
   position: absolute;
   top: 0;
   bottom: 0;
   left: calc(var(--space-2) + var(--indent, 0) * var(--space-4));
-  width: 1px;
-  background: var(--border);
-  border-radius: var(--radius-pill);
+  width: 3px;
+  background: color-mix(in srgb, var(--accent) 30%, transparent);
+  border-radius: 0;
+  z-index: 1;
   pointer-events: none;
+}
+.tree-row[data-turn-start] .tree-turn-rail {
+  border-top-left-radius: var(--radius-pill);
+  border-top-right-radius: var(--radius-pill);
+}
+.tree-row[data-turn-end] .tree-turn-rail {
+  border-bottom-left-radius: var(--radius-pill);
+  border-bottom-right-radius: var(--radius-pill);
 }
 .tree-turn-label {
   position: absolute;
   top: -10px;
-  left: calc(var(--space-2) + var(--indent, 0) * var(--space-4) + 6px);
+  left: calc(var(--space-2) + var(--indent, 0) * var(--space-4) + 8px);
   color: var(--text-3);
   font-size: var(--fs-2xs);
   line-height: 1;
@@ -95,6 +115,30 @@
   height: 100%;
   border-left: 1px solid var(--border-subtle);
 }
+/* User / AI 角色微标：只做视觉区分，不抢正文。 */
+.tree-role {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  min-width: 20px;
+  height: 16px;
+  padding: 0 5px;
+  border-radius: var(--radius-pill);
+  font-size: var(--fs-2xs);
+  font-weight: var(--fw-medium);
+  line-height: 1;
+  color: var(--text-3);
+  background: var(--bg-hover);
+}
+.tree-role[data-role="user"] {
+  color: var(--text);
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+}
+.tree-role[data-role="assistant"] {
+  color: var(--text-2);
+  background: var(--bg-hover);
+}
 .tree-text {
   flex: 1;
   min-width: 0;
@@ -102,16 +146,36 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.tree-row[data-kind="user"] .tree-text {
+  color: var(--text);
+}
+.tree-row[data-kind="assistant"] .tree-text {
+  color: var(--text-2);
+}
 .tree-row[data-current="true"] .tree-text {
   color: var(--accent);
 }
-/* 每行的"添加标签"和（TSP 任务的）"从这里分叉"：悬停或选中这一行时平滑缩放淡入 */
+/* 标签胶囊只在有标签时出现，过长时在自己的宽度内省略，不挤正文。 */
+.tree-row [data-testid="session-tree-label"] {
+  flex: none;
+  max-width: 30%;
+}
+.tree-label-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* 行尾唯一的 ⋯ 操作按钮：悬停 / 键盘选中这一行时平滑缩放淡入。 */
 .tree-row .tree-act {
   opacity: 0;
   transform: scale(var(--scale-pop));
   transition:
     opacity var(--dur-fast) var(--ease-out),
     transform var(--dur-fast) var(--ease-out);
+}
+.tree-row .tree-more {
+  flex: none;
 }
 .tree-row[data-active="true"] .tree-act,
 .tree-row:hover .tree-act {

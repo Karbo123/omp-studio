@@ -5,7 +5,7 @@ import type { SessionSummary, TaskId } from "../../../../shared/ipc.ts";
 import { sessionTitle, type ForkInfo, type SidebarItem } from "../../../../shared/ui/sidebar-model.ts";
 import { formatTaskTime } from "../../../../shared/ui/task-time.ts";
 import { selectTask } from "../../store/index.ts";
-import { Branch } from "../../icons.tsx";
+import { ChatGraph } from "../../icons.tsx";
 import { IconButton } from "../../ui/controls.tsx";
 import { reportError } from "../../ui/errors.ts";
 import { refreshProjects } from "./projects-store.ts";
@@ -87,7 +87,7 @@ const SessionRow = memo(function SessionRow({ session, tabStop, depth, pinned, f
           rows.onOpenChatGraphSession(session);
         }}
       >
-        <Branch size={14} />
+        <ChatGraph size={14} />
       </IconButton>
     </div>
   );

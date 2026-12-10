@@ -1458,10 +1458,11 @@
   padding: var(--space-1-5) var(--space-2-5);
   font-size: var(--fs-xs);
   line-height: var(--lh-xs);
-  /* 反色：深底浅字，不和菜单、卡片混（shadcn，2026-11-11 仓库所有者定） */
-  color: var(--bg-app);
+  /* 浮层底色 + 正文色：暗色主题下不再出现纯白提示框，和菜单、卡片同一层级。 */
+  color: var(--text);
   pointer-events: none;
-  background: var(--text);
+  background: var(--bg-overlay);
+  border: 1px solid var(--border);
   border-radius: var(--radius-lg);
   box-shadow: var(--shadow-tooltip);
   animation: tip-in var(--dur-fast) var(--ease-out);

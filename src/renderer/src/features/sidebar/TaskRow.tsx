@@ -210,7 +210,6 @@ export const TaskRow = memo(function TaskRow({
       className="sb-row"
       data-flip-key={task.id}
       data-menu=""
-      data-graph=""
       data-selected={selected}
       data-status={task.status}
       data-unread={dotKind(task) === "unread" || undefined}
@@ -262,18 +261,6 @@ export const TaskRow = memo(function TaskRow({
         <span className="sb-row-tail">{tail}</span>
       </button>
       <ForkToggle navId={taskNavId(task)} forks={forks} tabStop={tabStop} rows={rows} />
-      <IconButton
-        className="sb-row-graph"
-        label={t("sidebar.chatGraph")}
-        tabIndex={-1}
-        testId="task-chat-graph"
-        onClick={(event) => {
-          event.stopPropagation();
-          rows.onOpenChatGraph(task);
-        }}
-      >
-        <Branch size={14} />
-      </IconButton>
       <IconButton
         className="sb-row-more"
         label={t("task.more")}

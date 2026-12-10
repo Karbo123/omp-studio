@@ -248,13 +248,13 @@ for (const viewport of [
       expect(moreBox!.x).toBeLessThan(graphBox!.x);
       expect(graphBox!.x).toBeLessThan(plusBox!.x);
 
-      // 任务行也有同一个入口。
+      // 任务行不再单独放悬浮 Chat Graph 按钮；入口在行尾 ⋯ 菜单里。
       const taskRow = folder.getByTestId("task-row").filter({ hasText: "Graph task" });
       await expect(taskRow).toBeVisible();
       await taskRow.hover();
-      const taskGraph = taskRow.getByTestId("task-chat-graph");
-      await expect(taskGraph).toBeVisible();
-      await taskGraph.click();
+      await expect(taskRow.getByTestId("task-chat-graph")).toHaveCount(0);
+      await taskRow.getByRole("button", { name: "More actions" }).click();
+      await page.getByTestId("task-menu-chat-graph").click();
       await expect(dialog).toBeVisible();
       // 初始两条曲线：主线 s1:u1 和 u2 分出的 s1:u4。
       await expect(page.getByTestId("chat-graph-curve")).toHaveCount(2);

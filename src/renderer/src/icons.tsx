@@ -176,6 +176,22 @@ export const Branch = (props: IconProps) => (
     <path d="M4.5 5v6M11.5 7c0 2.500-3 2.500-7 4" />
   </Icon>
 );
+/** Chat Graph: three nodes connected as a branching graph (distinct from the session-tree branch icon). */
+export const ChatGraph = (props: IconProps) => (
+  <Icon {...props}>
+    <circle cx="3" cy="4" r="1.5" />
+    <circle cx="13" cy="4" r="1.5" />
+    <circle cx="8" cy="12.5" r="1.5" />
+    <path d="M4.5 4h7M4.1 5.4l3 5.7M11.9 5.4l-3 5.7" />
+  </Icon>
+);
+/** Rewind: a left-turning arrow back into history. */
+export const Rewind = (props: IconProps) => (
+  <Icon {...props}>
+    <path d="M5.5 4 2.5 7l3 3" />
+    <path d="M2.5 7h6a4 4 0 0 1 4 4v1" />
+  </Icon>
+);
 /** Dynamic workflow: one input fanning out to two branches. */
 export const WorkflowIcon = (props: IconProps) => (
   <Icon {...props}>

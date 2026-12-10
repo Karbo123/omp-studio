@@ -8,7 +8,7 @@ import {
   buildProjectGraphCurveGeometry,
   filterProjectGraphComponent,
   layoutProjectChatGraph,
-  projectGraphCurveLead,
+  projectGraphCurveEdgePad,
   projectGraphCurvePath,
   projectGraphCurveWidth,
   projectGraphEndpointRadius,
@@ -279,8 +279,9 @@ describe("layoutProjectChatGraph", () => {
     expect(child.p0.y).toBeCloseTo(anchor.point.y, 6);
     // 圆弧切点之后才放刻度：全部在水平尾段上，法线固定竖直。
     expect(child.tangentX).toBeGreaterThan(child.p0.x);
-    expect(child.ticks[0]!.point.x).toBeCloseTo(child.tangentX + projectGraphCurveLead, 4);
-    expect(child.ticks.at(-1)!.point.x).toBeCloseTo(child.p1.x - 12, 4);
+    expect(child.ticks[0]!.point.x).toBeCloseTo(child.tangentX + projectGraphCurveEdgePad, 4);
+    expect(child.ticks.at(-1)!.point.x).toBeCloseTo(child.p1.x - projectGraphCurveEdgePad, 4);
+    expect(child.ticks[0]!.point.x - child.tangentX).toBeCloseTo(child.p1.x - child.ticks.at(-1)!.point.x, 6);
     expect(child.ticks.every((tick) => tick.point.y === child.p1.y)).toBe(true);
     expect(child.ticks[0]!.normal).toEqual({ x: 0, y: 1 });
     // 标题从切点之后开始，并放在弯头内侧。

@@ -3,7 +3,19 @@
 import type { TFunction } from "../../../../shared/i18n/index.ts";
 import type { TaskId, TaskState } from "../../../../shared/ipc.ts";
 import { taskTitle } from "../../../../shared/ui/sidebar-model.ts";
-import { Branch, CopyIcon, External, FileIcon, Folder, Info, Pencil, Pin, Restart, Trash } from "../../icons.tsx";
+import {
+  Branch,
+  ChatGraph,
+  CopyIcon,
+  External,
+  FileIcon,
+  Folder,
+  Info,
+  Pencil,
+  Pin,
+  Restart,
+  Trash,
+} from "../../icons.tsx";
 import { restartBlockedKey, restartSession } from "../../app/restart-session.ts";
 import { selectTask } from "../../store/index.ts";
 import { openSessionTree } from "../conversation/session-tree-store.ts";
@@ -86,7 +98,7 @@ export function buildTaskMenu(options: {
     {
       id: "chatGraph",
       label: t("sidebar.chatGraph"),
-      icon: <Branch />,
+      icon: <ChatGraph />,
       testId: "task-menu-chat-graph",
       onSelect: options.onOpenChatGraph,
     },

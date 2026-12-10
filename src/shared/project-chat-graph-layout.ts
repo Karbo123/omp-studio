@@ -11,10 +11,8 @@ export const projectGraphPad = 16;
 export const projectGraphLaneHeight = 74;
 /** 曲线拖拽后的最小水平跨度（弧长不会小于它）。 */
 export const projectGraphMinCurveLength = 100;
-/** 根曲线首尾轮次到端点的内边距。 */
-const projectGraphCurveEndPad = 12;
-/** 子曲线起点到第 1 个轮次的最小引导弧长，避免和父曲线分叉点刻度重叠。 */
-export const projectGraphCurveLead = 24;
+/** 刻度到曲线水平段两端的统一留白：弯头内侧与末端视觉一致。 */
+export const projectGraphCurveEdgePad = 12;
 /** 端点圆点半径（画布和标题避让共用）。 */
 export const projectGraphEndpointRadius = 4.5;
 /** 标题在水平段左侧的内边距。 */
@@ -635,9 +633,9 @@ export function layoutProjectChatGraph(
     };
     const geometry = buildProjectGraphCurveGeometry(p0, p1);
     const isChild = parentCurve !== null;
-    // 刻度只在倒角切点之后的水平段上。
-    const usableStart = geometry.tangentX + (isChild ? projectGraphCurveLead : projectGraphCurveEndPad);
-    const usableEnd = p1.x - projectGraphCurveEndPad;
+    // 刻度只在倒角切点之后的水平段上；左右留白相同，避免弯头内侧显得比末端空。
+    const usableStart = geometry.tangentX + projectGraphCurveEdgePad;
+    const usableEnd = p1.x - projectGraphCurveEdgePad;
     const usable = Math.max(1, usableEnd - usableStart);
     const curveSpan = Math.max(1, p1.x - p0.x);
     const ticks: ProjectChatGraphCurveTick[] = nodeKeys.map((nodeKey, index) => {

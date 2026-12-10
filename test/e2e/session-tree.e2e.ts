@@ -112,20 +112,30 @@ test("/tree：studio 的会话树面板列出会话文件里的用户消息；�
     // Turn 标签只出现在 User Input 的左上角；同一 Turn 的 User Input / AI Output 共用左侧竖线。
     await expect(panel.getByTestId("session-tree-turn")).toHaveText(["Turn 1", "Turn 2"]);
     await expect(panel.getByTestId("session-tree-turn-rail")).toHaveCount(4);
-    await expect(panel.getByTestId("session-tree-ai-badge")).toHaveCount(0);
+    // 角色微标区分提问与回答；行尾只保留一个 ⋯，不再平铺标签 / 分叉 / 回溯按钮。
+    await expect(panel.getByTestId("session-tree-role-user")).toHaveCount(2);
+    await expect(panel.getByTestId("session-tree-role-assistant")).toHaveCount(2);
+    await expect(panel.getByTestId("session-tree-more")).toHaveCount(4);
+    await expect(panel.getByTestId("session-tree-fork")).toHaveCount(0);
+    await expect(panel.getByTestId("session-tree-jump")).toHaveCount(0);
     // 最后一条是当前位置（合并后的 AI Output），光标停在它上面。
     await expect(nodes.nth(3)).toHaveAttribute("data-current", "true");
     await expect(nodes.nth(3)).toHaveAttribute("aria-selected", "true");
-    // 用户消息和 AI Output 都有带下三角的分叉。
-    await expect(panel.getByTestId("session-tree-fork")).toHaveCount(4);
-    await expect(panel.getByTestId("session-tree-fork-more")).toHaveCount(4);
 
     await nodes.nth(2).click();
     await expect.poll(() => launched.app.evaluate(({ clipboard }) => clipboard.readText())).toBe(BETA_TEXT);
     await expect(page.getByTestId("toasts")).toContainText("已复制");
-    // 下三角菜单选择“不包含当前节点”，保留旧的回溯到消息之前行为。
-    await nodes.nth(2).getByTestId("session-tree-jump-more").click();
-    await page.getByTestId("session-tree-jump-exclude").click();
+    // ⋯ 菜单收纳完整操作；选择“不包含当前节点”，保留旧的回溯到消息之前行为。
+    await nodes.nth(2).hover();
+    await nodes.nth(2).getByTestId("session-tree-more").click();
+    await expect(page.getByTestId("session-tree-menu")).toBeVisible();
+    await expect(page.getByTestId("session-tree-rewind-include")).toBeVisible();
+    await expect(page.getByTestId("session-tree-rewind-exclude")).toBeVisible();
+    await expect(page.getByTestId("session-tree-fork-include")).toBeVisible();
+    await expect(page.getByTestId("session-tree-fork-exclude")).toBeVisible();
+    await expect(page.getByTestId("session-tree-label-edit")).toBeVisible();
+    await expect(page.getByTestId("session-tree-copy-message")).toBeVisible();
+    await page.getByTestId("session-tree-rewind-exclude").click();
     await expect(panel).toHaveCount(0);
     await expect(input).toHaveValue(BETA_TEXT, { timeout: 2_000 });
     expect(await received()).toEqual([
@@ -144,7 +154,7 @@ test("/tree：studio 的会话树面板列出会话文件里的用户消息；�
   }
 });
 
-test("Split 主按钮默认包含当前节点：AI Output 回溯 activate 它自己，不把消息文字放回输入框", async () => {
+test("⋯ 菜单的「跳转至此」包含当前节点：AI Output 回溯 activate 它自己，不把消息文字放回输入框", async () => {
   test.setTimeout(120_000);
   const { launched, received, cleanup } = await start("session-tree-answer");
   try {
@@ -154,7 +164,9 @@ test("Split 主按钮默认包含当前节点：AI Output 回溯 activate 它自
     const panel = page.getByTestId("session-tree");
     const nodes = panel.getByTestId("session-tree-node");
     await expect(nodes).toHaveCount(4);
-    await nodes.nth(1).getByTestId("session-tree-jump").click();
+    await nodes.nth(1).hover();
+    await nodes.nth(1).getByTestId("session-tree-more").click();
+    await page.getByTestId("session-tree-rewind-include").click();
     await expect(panel).toHaveCount(0, { timeout: 30_000 });
     await expect(page.getByTestId("composer-input")).toHaveValue("");
     expect((await received()).map((event) => event["ev"])).toEqual(["send", "activate"]);
@@ -243,7 +255,7 @@ test("窗口很矮时任务菜单不出窗：最高到窗口底，最后一项�
   }
 });
 
-test('分叉：面板里点"从这里分叉"新建任务并选中，omp --fork 起的新进程收到 /tree + activate，文字在新任务的输入框里；原任务还在', async () => {
+test('分叉：⋯ 菜单里点"从这里新建会话"新建任务并选中，omp --fork 起的新进程收到 /tree + activate，文字在新任务的输入框里；原任务还在', async () => {
   test.setTimeout(120_000);
   const { launched, received, cleanup } = await start();
   try {
@@ -254,7 +266,7 @@ test('分叉：面板里点"从这里分叉"新建任务并选中，omp --fork �
     const panel = page.getByTestId("session-tree");
     await expect(panel).toBeVisible();
     await panel.getByTestId("session-tree-node").nth(2).hover();
-    await panel.getByTestId("session-tree-node").nth(2).getByTestId("session-tree-fork-more").click();
+    await panel.getByTestId("session-tree-node").nth(2).getByTestId("session-tree-more").click();
     await page.getByTestId("session-tree-fork-exclude").click();
     await expect(panel).toHaveCount(0, { timeout: 30_000 });
     await expect(page.getByTestId("task-row")).toHaveCount(2);
@@ -376,8 +388,8 @@ test("回溯并摘要：勾选面板底部的开关再选一条消息，omp 收�
     await expect(panel).toBeVisible();
     await panel.getByTestId("session-tree-summarize").check();
     await panel.getByTestId("session-tree-node").nth(2).hover();
-    await panel.getByTestId("session-tree-node").nth(2).getByTestId("session-tree-jump-more").click();
-    await page.getByTestId("session-tree-jump-exclude").click();
+    await panel.getByTestId("session-tree-node").nth(2).getByTestId("session-tree-more").click();
+    await page.getByTestId("session-tree-rewind-exclude").click();
     await expect(panel).toHaveCount(0, { timeout: 30_000 });
     await expect(input).toHaveValue(BETA_TEXT, { timeout: 20_000 });
     expect((await received()).map((event) => event["ev"])).toEqual(["send", "select", "action", "edit"]);
@@ -402,8 +414,8 @@ test("压缩过的会话：压缩点是分隔节点（带压缩前 token 数、�
     await expect(compaction).toHaveAttribute("data-kind", "compaction");
     await expect(compaction).toHaveAttribute("data-current", "true");
     await expect(compaction).toContainText("8,934");
-    // 两条用户消息 + 两条 AI Output 都有分叉；点压缩点什么也不发生。
-    await expect(panel.getByTestId("session-tree-fork")).toHaveCount(4);
+    // 两条用户消息 + 两条 AI Output + 压缩点都只有一个 ⋯；点压缩点什么也不发生。
+    await expect(panel.getByTestId("session-tree-more")).toHaveCount(5);
     await compaction.click();
     await expect(panel).toBeVisible();
     expect(await received()).toEqual([]);
@@ -447,8 +459,8 @@ test("回溯重画对话后，之前的 omp 状态行随旧节点消失，不挂
     await page.keyboard.press("Enter");
     const panel = page.getByTestId("session-tree");
     await panel.getByTestId("session-tree-node").nth(0).hover();
-    await panel.getByTestId("session-tree-node").nth(0).getByTestId("session-tree-jump-more").click();
-    await page.getByTestId("session-tree-jump-exclude").click();
+    await panel.getByTestId("session-tree-node").nth(0).getByTestId("session-tree-more").click();
+    await page.getByTestId("session-tree-rewind-exclude").click();
     await expect(panel).toHaveCount(0, { timeout: 30_000 });
     await expect(notes).toHaveText(["Navigated to selected point"]);
   } finally {
@@ -478,7 +490,7 @@ test("回溯时摘要过的会话：branch_summary 是树里的摘要节点（�
   }
 });
 
-test("打标签（omp 18.12.6 录制）：行上的标签按钮 → 输入框 Enter，omp 收到 /tree → select → label → edit → label-save，之后树里那条消息带标签；搜索也搜标签", async () => {
+test("打标签（omp 18.12.6 录制）：⋯ 菜单里的标签 → 输入框 Enter，omp 收到 /tree → select → label → edit → label-save，之后树里那条消息带标签；搜索也搜标签", async () => {
   test.setTimeout(120_000);
   const labeled = await readFile(path.join(root, "fixtures", "omp-session", "labeled.jsonl"), "utf8");
   const labelRow = labeled.split("\n").find((row) => row.includes('"type":"label"')) as string;
@@ -500,7 +512,8 @@ test("打标签（omp 18.12.6 录制）：行上的标签按钮 → 输入框 En
     await expect(nodes).toHaveCount(2);
     await expect(panel.getByTestId("session-tree-label")).toHaveCount(0);
     await nodes.first().hover();
-    await nodes.first().getByTestId("session-tree-label-edit").click();
+    await nodes.first().getByTestId("session-tree-more").click();
+    await page.getByTestId("session-tree-label-edit").click();
     const input = panel.getByTestId("session-tree-label-input");
     await expect(input).toBeFocused();
     await input.fill("my label");

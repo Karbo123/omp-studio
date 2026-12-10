@@ -8,13 +8,12 @@ import { useEffect, useId, useMemo, useRef, useState, type CSSProperties, type K
 import type { SessionTreeNode, TaskId } from "../../../../shared/ipc.ts";
 import { discardedTurns, filterTreeNodes } from "../../../../shared/session-tree-view.ts";
 import { useTaskIdle } from "../../store/tasks-store.ts";
-import { ArrowUp, Branch, Search, Tag } from "../../icons.tsx";
+import { Branch, CopyIcon, Dots, Rewind, Search, Tag } from "../../icons.tsx";
 import { useT } from "../../i18n/use-t.ts";
 import { Badge, Checkbox, IconButton, TextField } from "../../ui/controls.tsx";
 import { Dialog } from "../../ui/Dialog.tsx";
 import { reportError } from "../../ui/errors.ts";
-import { Menu, type MenuAnchor, type MenuEntry } from "../../ui/Menu.tsx";
-import { SplitAction } from "../../ui/SplitAction.tsx";
+import { Menu, anchorBelowEnd, type MenuAnchor, type MenuEntry } from "../../ui/Menu.tsx";
 import { branchToNodeAt, forkFromNode } from "./fork-actions.ts";
 import { closeSessionTree, takeSessionTreeFocus, useSessionTreeOpen } from "./session-tree-store.ts";
 import { focusIndexFromEnd } from "./tree-focus.ts";
@@ -91,6 +90,18 @@ function TreeDialog({ taskId, open, onExited }: { taskId: TaskId; open: boolean;
 
   const actionable = (node: SessionTreeNode): node is SessionTreeNode & { kind: "user" | "assistant" } =>
     node.kind === "user" || node.kind === "assistant";
+
+  const copyNode = (node: SessionTreeNode) =>
+    copyText(
+      t,
+      node.kind === "compaction"
+        ? t("tree.compaction")
+        : node.fullText !== undefined && node.fullText !== ""
+          ? node.fullText
+          : node.text === ""
+            ? t("tree.imageOnly")
+            : node.text,
+    );
 
   const pick = (node: SessionTreeNode, include = true) => {
     if (busy || !actionable(node)) return;
@@ -195,52 +206,63 @@ function TreeDialog({ taskId, open, onExited }: { taskId: TaskId; open: boolean;
     }
   };
 
-  /** 节点上右键弹出的菜单：分叉、标签、回溯、复制条目 id。 */
+  /** 行尾 ⋯ / 右键共用的操作菜单：回溯、分叉、标签、复制完整消息。 */
   const menuItems = (node: SessionTreeNode): MenuEntry[] => {
     const actionableNode = actionable(node);
-    const items: MenuEntry[] = [
-      {
-        id: "fork",
-        label: t("tree.forkInclude"),
-        note: t("tree.forkIncludeTip"),
-        icon: <Branch size={14} />,
-        disabledReason: actionableNode ? (idle ? undefined : t("tree.forkBusy")) : t("tree.forkUserOnly"),
-        onSelect: () => fork(node, true),
-      },
-      {
-        id: "fork-exclude",
-        label: t("tree.forkExclude"),
-        note: t("tree.forkExcludeTip"),
-        disabledReason: actionableNode ? (idle ? undefined : t("tree.forkBusy")) : t("tree.forkUserOnly"),
-        onSelect: () => fork(node, false),
-      },
-      {
-        id: "label",
-        label: node.label === undefined ? t("tree.addLabel") : t("tree.editLabel"),
-        icon: <Tag size={14} />,
-        disabledReason: idle ? undefined : t("tree.labelBusy"),
-        onSelect: () => startLabel(node),
-      },
+    return [
       {
         id: "rewind",
-        label: t("tree.rewindInclude"),
+        label: t("tree.menuRewindInclude"),
         note: t("tree.rewindIncludeTip"),
+        icon: <Rewind size={14} />,
+        testId: "session-tree-rewind-include",
         disabledReason: actionableNode ? (busy ? t("tree.rewindBusy") : undefined) : t("tree.rewindUserOnly"),
         onSelect: () => pick(node, true),
       },
       {
         id: "rewind-exclude",
-        label: t("tree.rewindExclude"),
+        label: t("tree.menuRewindExclude"),
         note: t("tree.rewindExcludeTip"),
+        testId: "session-tree-rewind-exclude",
         disabledReason: actionableNode ? (busy ? t("tree.rewindBusy") : undefined) : t("tree.rewindUserOnly"),
         onSelect: () => pick(node, false),
       },
+      { kind: "separator", id: "sep-rewind" },
+      {
+        id: "fork",
+        label: t("tree.menuForkInclude"),
+        note: t("tree.forkIncludeTip"),
+        icon: <Branch size={14} />,
+        testId: "session-tree-fork-include",
+        disabledReason: actionableNode ? (idle ? undefined : t("tree.forkBusy")) : t("tree.forkUserOnly"),
+        onSelect: () => fork(node, true),
+      },
+      {
+        id: "fork-exclude",
+        label: t("tree.menuForkExclude"),
+        note: t("tree.forkExcludeTip"),
+        testId: "session-tree-fork-exclude",
+        disabledReason: actionableNode ? (idle ? undefined : t("tree.forkBusy")) : t("tree.forkUserOnly"),
+        onSelect: () => fork(node, false),
+      },
+      { kind: "separator", id: "sep-fork" },
+      {
+        id: "label",
+        label: node.label === undefined ? t("tree.addLabel") : t("tree.editLabel"),
+        icon: <Tag size={14} />,
+        testId: "session-tree-label-edit",
+        disabledReason: idle ? undefined : t("tree.labelBusy"),
+        onSelect: () => startLabel(node),
+      },
+      {
+        id: "copy",
+        label: t("tree.menuCopyMessage"),
+        note: t("tree.menuCopyMessageNote"),
+        icon: <CopyIcon size={14} />,
+        testId: "session-tree-copy-message",
+        onSelect: () => copyNode(node),
+      },
     ];
-    items.push(
-      { kind: "separator", id: "sep" },
-      { id: "copy", label: t("tree.copyEntry"), onSelect: () => copyText(t, node.entryId) },
-    );
-    return items;
   };
 
   const menuNode = menu === null ? undefined : nodes?.find((node) => node.entryId === menu.entryId);
@@ -326,18 +348,7 @@ function TreeDialog({ taskId, open, onExited }: { taskId: TaskId; open: boolean;
                     title={editing === null ? t("tree.copyMessage") : undefined}
                     style={{ "--indent": node.indent } as CSSProperties}
                     onMouseMove={() => setActive(index)}
-                    onClick={() =>
-                      copyText(
-                        t,
-                        node.kind === "compaction"
-                          ? t("tree.compaction")
-                          : node.fullText !== undefined && node.fullText !== ""
-                            ? node.fullText
-                            : node.text === ""
-                              ? t("tree.imageOnly")
-                              : node.text,
-                      )
-                    }
+                    onClick={() => copyNode(node)}
                     onContextMenu={(event) => {
                       event.preventDefault();
                       setMenu({
@@ -359,6 +370,16 @@ function TreeDialog({ taskId, open, onExited }: { taskId: TaskId; open: boolean;
                         {Array.from({ length: node.indent }, (_, level) => (
                           <span key={level} className="tree-guide" />
                         ))}
+                      </span>
+                    )}
+                    {actionable(node) && (
+                      <span
+                        className="tree-role"
+                        data-role={node.kind}
+                        data-testid={`session-tree-role-${node.kind}`}
+                        aria-hidden="true"
+                      >
+                        {node.kind === "user" ? t("tree.roleYou") : t("tree.roleAi")}
                       </span>
                     )}
                     {node.kind === "compaction" && (
@@ -403,7 +424,7 @@ function TreeDialog({ taskId, open, onExited }: { taskId: TaskId; open: boolean;
                       <>
                         {node.label !== undefined && (
                           <Badge tone="warning" testId="session-tree-label">
-                            {node.label}
+                            <span className="tree-label-text">{node.label}</span>
                           </Badge>
                         )}
                         {node.kind !== "compaction" && (
@@ -416,51 +437,20 @@ function TreeDialog({ taskId, open, onExited }: { taskId: TaskId; open: boolean;
                     {node.current && <Badge tone="accent">{t("tree.current")}</Badge>}
                     {editing === null && (
                       <IconButton
-                        className="tree-act"
-                        label={node.label === undefined ? t("tree.addLabel") : t("tree.editLabel")}
-                        tip={idle ? undefined : t("tree.labelBusy")}
+                        className="tree-act tree-more"
+                        label={t("tree.menuMore")}
+                        tip={t("tree.menuMore")}
                         tabIndex={-1}
-                        testId="session-tree-label-edit"
-                        disabled={busy || !idle}
+                        testId="session-tree-more"
+                        aria-haspopup="menu"
+                        expanded={menu?.entryId === node.entryId}
                         onClick={(event) => {
                           event.stopPropagation();
-                          startLabel(node);
+                          setMenu({ entryId: node.entryId, anchor: anchorBelowEnd(event.currentTarget) });
                         }}
                       >
-                        <Tag size={14} />
+                        <Dots size={14} />
                       </IconButton>
-                    )}
-                    {actionable(node) && (
-                      <span className="tree-act tree-split" onClick={(event) => event.stopPropagation()}>
-                        <SplitAction
-                          compact
-                          icon={<Branch size={14} />}
-                          label={t("tree.forkInclude")}
-                          tip={t("tree.forkIncludeTip")}
-                          excludeLabel={t("tree.forkExclude")}
-                          excludeTip={t("tree.forkExcludeTip")}
-                          menuLabel={t("tree.forkMenuLabel")}
-                          testId="session-tree-fork"
-                          disabled={busy || !idle}
-                          onSelect={(include) => fork(node, include)}
-                        />
-                      </span>
-                    )}
-                    {actionable(node) && (
-                      <span className="tree-act tree-split tree-jump" onClick={(event) => event.stopPropagation()}>
-                        <SplitAction
-                          compact
-                          icon={<ArrowUp size={14} />}
-                          label={t("tree.rewindInclude")}
-                          tip={busy ? t("tree.rewindBusy") : t("tree.rewindIncludeTip")}
-                          excludeLabel={t("tree.rewindExclude")}
-                          excludeTip={t("tree.rewindExcludeTip")}
-                          menuLabel={t("tree.rewindMenuLabel")}
-                          testId="session-tree-jump"
-                          disabled={busy}
-                          onSelect={(include) => pick(node, include)}
-                        />
-                      </span>
                     )}
                   </div>
                 );
