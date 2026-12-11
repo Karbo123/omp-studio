@@ -8,6 +8,7 @@ import {
   findPathCandidates,
   findWholePathCandidate,
   parsePathSelector,
+  splitPathSelector,
   stripPathSelector,
   suppressedPathPrefixes,
 } from "../src/shared/path-links.ts";
@@ -95,6 +96,8 @@ describe("line/range/column selectors", () => {
     [":12..120", { line: 12, endLine: 120 }],
     [":12-", { line: 12 }],
     [":12:7", { line: 12, column: 7 }],
+    [":12:7:raw", { line: 12, column: 7 }],
+    [":1:80", { line: 1, column: 80 }],
     [":12:7-120:15", { line: 12, endLine: 120, column: 7 }],
     [":12:7-20:15", { line: 12, endLine: 20, column: 7 }],
     [":12:7-120", { line: 12, endLine: 120, column: 7 }],
@@ -122,6 +125,35 @@ describe("line/range/column selectors", () => {
     expect(findWholePathCandidate(`${path}${selector}`)).toMatchObject({ text: path, ...expected });
     const [candidate] = findPathCandidates(`See ${path}${selector} now.`);
     expect(candidate).toMatchObject({ text: path, ...expected });
+  });
+
+  it("reads a colon pair as line:column, not as a line range", () => {
+    expect(parsePathSelector(":1:80")).toMatchObject({ line: 1, column: 80 });
+    expect(parsePathSelector(":1:80")?.endLine).toBeUndefined();
+    expect(parsePathSelector(":1-80")).toMatchObject({ line: 1, endLine: 80 });
+    expect(parsePathSelector(":1-80")?.column).toBeUndefined();
+    expect(findWholePathCandidate("src/a.ts:1:80:raw")).toMatchObject({
+      text: "src/a.ts",
+      line: 1,
+      column: 80,
+    });
+  });
+
+  it("splits `:1-80:raw` off home / Windows paths, but not a timestamp", () => {
+    expect(splitPathSelector("~/dev/a.ts:1-80:raw")).toEqual({
+      path: "~/dev/a.ts",
+      selector: expect.objectContaining({ selector: ":1-80:raw", line: 1, endLine: 80 }),
+    });
+    expect(splitPathSelector("C:\\work\\a.ts:1-80:raw")).toMatchObject({
+      path: "C:\\work\\a.ts",
+      selector: expect.objectContaining({ line: 1, endLine: 80 }),
+    });
+    expect(splitPathSelector("C:/work/a.ts:1-80:raw")).toMatchObject({
+      path: "C:/work/a.ts",
+      selector: expect.objectContaining({ line: 1, endLine: 80 }),
+    });
+    expect(splitPathSelector("C:/work/a.ts")).toEqual({ path: "C:/work/a.ts", selector: null });
+    expect(splitPathSelector("C:/work/a.ts:12:30:45")).toEqual({ path: "C:/work/a.ts:12:30:45", selector: null });
   });
 
   it("keeps the open range, swaps inverted ranges and ignores line 0", () => {

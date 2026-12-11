@@ -437,8 +437,10 @@ export interface TaskState {
   dialogs: DialogRequest[];
   /** omp 的待办阶段，从 dock 里 HUD 的待办节点换算（shared/tsp/todos.ts）；没有待办时是空数组。 */
   todoPhases: TodoPhase[];
-  /** 任务实际的工作目录（有 worktree 时是 worktree 根，否则是项目目录）；界面把工具参数里的绝对路径换成相对它的路径。 */
+  /** 任务实际的工作目录（有 worktree 时是 worktree 根，否则项目目录）；界面把工具参数里的绝对路径换成相对它的路径。 */
   cwd: string;
+  /** 当前会话文件（omp 回溯换文件后会变）；还没有落盘时为 null / 缺省。 */
+  sessionFile?: string | null;
   /** 任务 worktree 的分支（studio/<slug>）；没有 worktree 为 null。侧栏任务行据此画分支标记，不用逐行再请求 getTaskWorktree。 */
   worktreeBranch: string | null;
   /** 这一次 running 开始的时间戳（ms，主进程接收时间）；非 running/needs_you 时为 null。侧栏显示"已运行 N 分钟"。 */
@@ -603,6 +605,8 @@ export interface SessionTreeNode {
   /** AI Output 合并区间的第一条 / 最后一条助手消息条目 id；用户和分隔节点没有。 */
   firstEntryId?: string;
   lastEntryId?: string;
+  /** AI Output 覆盖的所有会话条目（助手消息、工具调用 / 结果）；活跃态和跨会话对齐用。 */
+  entryIds?: readonly string[];
   /** 压缩点（`compaction`）压缩前的 token 数；omp 没写时没有这个字段。 */
   tokensBefore?: number;
   /** omp 的 `/tree` 里给这个条目打的标签（`label` 条目，最后一次生效；清空 = 没有这个字段）。 */
@@ -683,6 +687,8 @@ export interface ProjectChatGraphSession {
   startedAt: number | null;
   /** 解析后的父会话 id（`parentSession` 是 id 或文件路径，找不到为 null）。 */
   parentId: string | null;
+  /** 会话被明确回溯到第一条消息之前（叶子为 null）：布局不要再把末尾节点兜底点亮。 */
+  rewoundToRoot?: boolean;
   lastTurn: "completed" | "error" | "aborted" | "interrupted" | "pending" | null;
 }
 

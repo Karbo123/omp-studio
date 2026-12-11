@@ -1,6 +1,6 @@
 // 会话树、回溯、分叉（docs/architecture/session-tree.md）。
 // 树只读会话文件（tsp/session-tree-file.ts）；回溯 = 驱动 omp 自己的 `/tree`：选择器里 activate 那条用户消息（或回答）。
-// 分叉成新任务由池完成（TaskPool.forkTask）：新任务用 `omp --fork=<会话文件>` 起，起来以后在新进程里同样移动叶子。
+// 分叉成新任务由池完成（TaskPool.forkTask）：先按 `root → 分叉点` 裁剪出一份线性会话文件，再用 `omp --resume=<新文件>` 起。
 import type { ForkMode, PreCompactionHistory, RestoredDraft, SessionTreeView } from "../../shared/ipc.ts";
 import type { TspDocument } from "../../shared/tsp/document.ts";
 import {
@@ -22,12 +22,12 @@ import {
   isLabellableEntry,
   preCompactionEntries,
   readSessionEntries,
-  type AnswerTarget,
   type LeafOverride,
   type RewindTarget,
   type SessionEntry,
 } from "../tsp/session-tree-file.ts";
 import { log } from "../log/log.ts";
+import { userEntryText } from "./session-tree.ts";
 import { CONFIRM_TIMEOUT_MS, ESC_KEY, PICKER_TIMEOUT_MS } from "./tsp-commands.ts";
 
 /** 回溯完成后等 omp 的输入框预填/toast 的上限（等不到不算失败）。 */
@@ -44,31 +44,41 @@ export interface EntryTarget {
   lastEntryId: string | null;
 }
 
-/** prepareFork 的分叉点：回到用户消息之前（文字回输入框）、停在回答上，或停在任意节点本身。 */
-export type ForkPoint =
-  | { mode: "before-user"; entryId: string; target: RewindTarget }
-  | { mode: "after-answer"; answer: AnswerTarget }
-  | { mode: "before-entry" | "at-entry"; target: EntryTarget };
+/** 分叉点：新会话文件保留到哪一条。 */
+export interface ForkPoint {
+  mode: ForkMode;
+  /** 新会话文件的最后一个条目；null = 分叉点在第一条消息之前（只有标题槽和会话头）。 */
+  leafId: string | null;
+  /** `before-user`：回填到新任务输入框的用户消息原文；其它模式为空串。 */
+  text: string;
+}
 
-/** 任意可回溯 / 分叉节点的落点。用户消息“包含”没有原生 leaf=user 入口，落到它的第一条消息子条目。 */
+/** 任意可回溯 / 分叉节点的落点：AI Output 的“之前”要跳过整轮工具调用，停在对应的用户消息上。 */
 function entryTarget(entries: readonly SessionEntry[], entryId: string, include: boolean): EntryTarget {
   const entry = entries.find((candidate) => candidate.id === entryId);
   if (entry === undefined) throw new Error("that entry is not in this session");
-  const user = findUserEntry(entries, entryId) !== null;
-  let leafId: string | null;
-  if (user) {
-    if (!include) leafId = entry.parentId;
-    else {
-      const child = entries.find((candidate) => candidate.parentId === entryId && candidate.raw["type"] === "message");
-      if (child === undefined) throw new Error("that user message has no following entry to include");
-      leafId = child.id;
-    }
-  } else {
-    leafId = include ? entry.id : entry.parentId;
-  }
+  const leafId = include ? entry.id : beforeTurnEntryId(entries, entry.id);
   if (leafId === null) throw new Error("that point is before the first session entry");
   const lastEntryId = entries.at(-1)?.id ?? null;
   return { entryId: leafId, atFileLeaf: leafId === lastEntryId, lastEntryId };
+}
+
+/**
+ * 一轮回答之前的落点：从 `entryId` 的父条目往上，跳过整轮的工具调用 / 工具结果 / 助手消息，停在用户消息或非消息条目上。
+ * 直接取助手消息的 parentId 会在 `User → Assistant(toolCall) → toolResult → Assistant(text)` 这种轮次里停在 toolResult，
+ * 新会话（或回溯后的历史）末尾留下悬空的工具结果；omp 恢复时那份工具调用已经不在，序列不合法。
+ */
+function beforeTurnEntryId(entries: readonly SessionEntry[], entryId: string): string | null {
+  const byId = new Map(entries.map((entry) => [entry.id, entry] as const));
+  let current = byId.get(entryId)?.parentId ?? null;
+  while (current !== null) {
+    const entry = byId.get(current);
+    if (entry === undefined) return current;
+    if (entry.raw["type"] !== "message") return current;
+    if (userEntryText(entry.raw) !== null) return current;
+    current = entry.parentId;
+  }
+  return null;
 }
 
 export interface TspSessionTreeHost {
@@ -183,9 +193,9 @@ export class TspSessionTree {
   }
 
   /**
-   * 分叉前的检查：这一轮已结束，`entryId`（null = 当前分支最后一条用户消息）是这个会话的用户消息。
-   * 返回要分叉的会话文件和分叉点（omp 的 `--fork` 复制整份文件，条目 id 不变，新进程里直接用它们移动）：
-   * `before-user` = 那条消息和回溯目标；`after-answer` = 它在当前分支上的回答（这一轮最后一条助手消息）。
+   * 分叉前的检查：这一轮已结束，`entryId`（null = 当前分支最后一条用户消息）是这个会话的用户消息或 AI Output。
+   * 返回要分叉的会话文件和新会话文件的落点（`root → leafId` 的单链，TaskPool.forkTask 据此裁剪出新会话文件）：
+   * `before-user` = 那条消息之前（原文回输入框）；`after-answer` = 停在这条回答上；`at-entry` / `before-entry` = 停在 AI Output 本身 / 它之前。
    */
   async prepareFork(entryId: string | null, mode: ForkMode): Promise<{ sourceFile: string; point: ForkPoint }> {
     this.#host.assertTurnFinished();
@@ -198,15 +208,29 @@ export class TspSessionTree {
         (node) => node.kind === "user" && node.onCurrentBranch,
       )?.entryId;
     if (id === undefined) throw new Error("the session has no user message to fork from");
-    if (mode === "before-entry" || mode === "at-entry") {
-      return { sourceFile: file, point: { mode, target: entryTarget(entries, id, mode === "at-entry") } };
+    if (mode === "before-user") {
+      const target = findUserEntry(entries, id);
+      if (target === null) throw new Error("that is not a user message of this session");
+      return { sourceFile: file, point: { mode, leafId: target.parentId, text: target.text } };
     }
-    const target = findUserEntry(entries, id);
-    if (target === null) throw new Error("that is not a user message of this session");
-    if (mode === "before-user") return { sourceFile: file, point: { mode, entryId: id, target } };
-    const answer = findAnswerEntry(entries, id, this.#leafOverride());
-    if (answer === null) throw new Error("that message has no answer on the current branch");
-    return { sourceFile: file, point: { mode, answer } };
+    if (mode === "after-answer") {
+      if (findUserEntry(entries, id) === null) throw new Error("that is not a user message of this session");
+      const answer = findAnswerEntry(entries, id, this.#leafOverride());
+      if (answer === null) throw new Error("that message has no answer on the current branch");
+      return { sourceFile: file, point: { mode, leafId: answer.entryId, text: "" } };
+    }
+    // User 消息没有原生 leaf=user 入口，"停在它本身"只能落到下一条助手消息上，把 AI 回答带进新会话。
+    if (findUserEntry(entries, id) !== null) {
+      throw new Error("use before-user to fork a user message, or fork from the assistant reply to include the answer");
+    }
+    if (!entries.some((entry) => entry.id === id)) throw new Error("that entry is not in this session");
+    if (mode === "at-entry") return { sourceFile: file, point: { mode, leafId: id, text: "" } };
+    // 不含这轮回答：停在整轮回答之前。AI Output 是合并节点，`firstEntryId` 才是这轮第一条助手消息；
+    // 拿节点自己的 entryId（本轮最后一条助手消息）往前退会停在半截工具调用上。从第一条助手消息沿
+    // parentId 往上跳过工具结果 / 助手消息，停在用户消息或用户消息之后的非消息条目上（如 system-prompt-digest）。
+    const node = buildTreeFromEntries(entries, this.#leafOverride()).find((candidate) => candidate.entryId === id);
+    const firstId = node?.kind === "assistant" ? (node.firstEntryId ?? id) : id;
+    return { sourceFile: file, point: { mode, leafId: beforeTurnEntryId(entries, firstId), text: "" } };
   }
 
   /**
@@ -231,48 +255,46 @@ export class TspSessionTree {
 
   /**
    * 回到任意树节点：`include` 为真时历史包含该节点本身，否则停在它之前。
-   * 用户消息的“包含”在 omp /tree 里没有原生 leaf=user 的入口，因此用它的第一条后续条目（通常是助手回答）作为落点；
-   * AI Output 则直接 activate 合并区间最后一条助手文本。返回需要放回输入框的用户文字（AI / 包含模式为空串）。
+   * 用户消息只有“之前”一种落点（omp /tree 没有 leaf=user 入口，“包含”会落到下一条助手消息上，把 AI 回答带进来）；
+   * 要保留某轮回答就操作相邻的 AI Output 节点。AI Output 的“之前”会跳过整轮工具调用，停在对应的用户消息上。
+   * 返回需要放回输入框的用户文字（AI Output 为空串）。
    */
   rewindAt(entryId: string, include: boolean, summarize = false): Promise<{ text: string; summarized: boolean }> {
     return this.#host.exclusive(async () => {
       const entries = await this.#readTreeEntries();
       const user = findUserEntry(entries, entryId);
       // 用户消息的“不包含”沿用 omp /tree 的 activate 用户消息：叶子移到父条目，文字回输入框。
-      if (user !== null && !include) {
+      if (user !== null) {
+        if (include) {
+          throw new Error(
+            "use include=false to rewind a user message, or rewind to the assistant reply to include the answer",
+          );
+        }
         await this.#moveLeaf(entryId, summarize);
         this.#setLeafOverride(
           user.lastEntryId === null ? null : { afterEntryId: user.lastEntryId, leafId: user.parentId },
         );
         return { text: user.text, summarized: summarize };
       }
-      const target = entryTarget(entries, entryId, include);
-      if (!target.atFileLeaf) {
+      if (!entries.some((entry) => entry.id === entryId)) throw new Error("that entry is not in this session");
+      if (!include) {
+        throw new Error(
+          "use include=true to rewind an assistant reply, or rewind the corresponding user message to go before the turn",
+        );
+      }
+      const target = entryTarget(entries, entryId, true);
+      // 文件末尾的回答本来就是文件叶子，跳过 /tree 是对的；但页内已经回溯到别处
+      // （#leafOverride 还在）时必须真的移动叶子，否则点回最新回答会被静默吞掉。
+      const override = this.#leafOverride();
+      if (!target.atFileLeaf || override !== null) {
         await this.#moveLeaf(target.entryId, summarize);
         this.#setLeafOverride(
-          target.lastEntryId === null ? null : { afterEntryId: target.lastEntryId, leafId: target.entryId },
+          target.atFileLeaf || target.lastEntryId === null
+            ? null
+            : { afterEntryId: target.lastEntryId, leafId: target.entryId },
         );
       }
       return { text: "", summarized: summarize };
-    });
-  }
-
-  /**
-   * 把叶子移到一条回答上（分叉出的新任务，`after-answer`）：omp 的 `/tree` 里 activate 助手消息，叶子移到它本身、输入框不预填
-   * （实测 omp 18.18.2，见 session-tree.md）。`--fork` 后叶子已经停在这条回答（`atFileLeaf`）时什么都不发。
-   */
-  moveToAnswer(answer: AnswerTarget): Promise<void> {
-    return this.moveToEntry(answer);
-  }
-
-  /** 把叶子移到任意条目（AI Output 分叉 / 用户“包含”落到第一条后续条目）；已经在文件叶子上时什么都不发。 */
-  moveToEntry(target: EntryTarget): Promise<void> {
-    if (target.atFileLeaf) return Promise.resolve();
-    return this.#host.exclusive(async () => {
-      await this.#moveLeaf(target.entryId, false);
-      this.#setLeafOverride(
-        target.lastEntryId === null ? null : { afterEntryId: target.lastEntryId, leafId: target.entryId },
-      );
     });
   }
 

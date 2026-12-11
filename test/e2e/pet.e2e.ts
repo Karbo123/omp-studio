@@ -207,6 +207,9 @@ test("满级的老宠物：补存物种、定下路线，觉醒形态带满档�
     const pet = await petPage(launched);
     const sprite = pet.getByTestId("pet-sprite");
     await expect(sprite).toHaveAttribute("data-stage", "awakened");
+    const spriteHref = await sprite.locator(".pet-png").getAttribute("href");
+    expect(spriteHref).toContain(".png");
+    expect(await pet.evaluate(async (url) => (await fetch(url!)).ok, spriteHref)).toBe(true);
     await expect.poll(async () => (await readPet(userData)).branch).not.toBeNull();
     const saved = await readPet(userData);
     expect(["pi", "duck", "cat", "owl", "ghost", "robot", "axolotl"]).toContain(saved.species);

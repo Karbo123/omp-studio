@@ -1,5 +1,7 @@
 appId: dev.omp-studio.app
 productName: omp-studio
+# 安装包用最大压缩（只影响打包耗时与体积，运行时无差别）。
+compression: maximum
 directories:
   output: release
 # Chromium 的界面语言包（locales/*.pak）只留界面会用到的：settings-store.ts 按 app.getLocale() 选中文 / 英文，

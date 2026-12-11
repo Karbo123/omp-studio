@@ -80,9 +80,9 @@ export default defineConfig({
       emptyOutDir: true,
       // 压缩同时作用于高亮 worker（Vite 按这个开关决定）。electron-vite 的渲染进程预设默认不压缩。
       minify: "oxc",
-      // CSS 不压缩：lightningcss 把 animation-timeline 并进 animation 简写，Electron 44 的 Chromium 不认，
-      // 滚动边缘渐隐（.ui-scroll-fade 的 scroll(self) 时间线）整个失效（2026-10-27 e2e 发现）。
-      cssMinify: false,
+      // CSS 用 esbuild 压缩：lightningcss 会把 animation-timeline 并进 animation 简写，Electron 44 的 Chromium 不认，
+      // 滚动边缘渐隐（.ui-scroll-fade 的 scroll(self) 时间线）整个失效（2026-10-27 e2e 发现）；esbuild 不会合并简写。
+      cssMinify: "esbuild",
       // 两个页面：主窗口 index.html，桌面宠物 pet.html（docs/architecture/pet.md）。都套同一份 CSP。
       rolldownOptions: {
         input: {

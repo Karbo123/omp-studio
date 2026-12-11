@@ -3,6 +3,7 @@
 // stat 一次它们的记录文件；每个子代理从它变成 done 那一刻的文件末尾往后读（那时一轮刚结束，是停着的），之后只读新增的部分。
 // 不用 fs.watch：omp 一直开着记录文件的句柄往里追加，Windows 上目录监视收不到这种写入（2026-11-20 实测：句柄开着时追加 6 次，
 // 0 个事件；stat 拿到的大小是对的），真实 omp 下一次也没认出来。进程退出、换会话时 reset。
+import { existsSync } from "node:fs";
 import { open, stat } from "node:fs/promises";
 import { scanRevival, type RevivalState } from "../../shared/tsp/subagent-revival.ts";
 import { log } from "../log/log.ts";
@@ -10,6 +11,10 @@ import { subagentPaths } from "./subagent-file.ts";
 
 /** 多久看一次记录文件。 */
 const POLL_MS = 1_000;
+/** 长时间没有增长、状态又是 idle 的 done 子代理：放慢到这么久看一次。 */
+const IDLE_POLL_MS = 5_000;
+/** 多久没有增长才算「长时间」：覆盖一轮慢工具结束后的尾巴。 */
+const IDLE_BACKOFF_AFTER_MS = 120_000;
 
 /** 一次最多读多少新增字节；超过时跳到末尾这么多、丢掉开头那半行（一条工具结果再大，末尾也足够判断）。 */
 const READ_MAX_BYTES = 4 * 1024 * 1024;
@@ -24,6 +29,10 @@ interface Tracked {
   reading: boolean;
   /** 上一次读失败的原因：同样的错误每秒都会再来，只记一次。 */
   lastError: string | null;
+  /** 最后一次看到文件增长 / 状态变化的时间：idle 久了就退避。 */
+  lastGrowthAt: number;
+  /** 上一次真正 stat 的时间。 */
+  lastPollAt: number;
 }
 
 export interface SubagentRevivalDeps {
@@ -33,7 +42,7 @@ export interface SubagentRevivalDeps {
 
 export class SubagentRevivalWatch {
   readonly #deps: SubagentRevivalDeps;
-  #sessionFile: string | null = null;
+  #sessionKey = "";
   #timer: NodeJS.Timeout | null = null;
   readonly #tracked = new Map<string, Tracked>();
   #running: Readonly<Record<string, number>> = {};
@@ -51,11 +60,17 @@ export class SubagentRevivalWatch {
     return Object.keys(this.#running).length > 0;
   }
 
-  /** 文档变了：`done` 是现在文档里状态为 done 的子代理名。新出现的从文件末尾开始盯，不再是 done 的丢掉。 */
-  sync(sessionFile: string | null, done: ReadonlySet<string>): void {
-    if (sessionFile !== this.#sessionFile) {
+  /**
+   * 文档变了：`done` 是现在文档里状态为 done 的子代理名。新出现的从文件末尾开始盯，不再是 done 的丢掉。
+   * `sessionFiles` 是候选列表（当前会话 + 回溯前 + fork 父会话）：omp 换会话文件时旧记录留在旧文件旁，
+   * 优先当前会话，当前没有文件时回退到历史里实际存在的那个。
+   */
+  sync(sessionFiles: string | readonly string[] | null, done: ReadonlySet<string>): void {
+    const files = sessionFiles === null ? [] : typeof sessionFiles === "string" ? [sessionFiles] : sessionFiles;
+    const key = files.join("\n");
+    if (key !== this.#sessionKey) {
+      this.#sessionKey = key;
       this.reset();
-      this.#sessionFile = sessionFile;
     }
     let dropped = false;
     for (const name of this.#tracked.keys()) {
@@ -63,22 +78,34 @@ export class SubagentRevivalWatch {
       this.#tracked.delete(name);
       dropped = true;
     }
-    if (sessionFile !== null) {
-      for (const name of done) {
-        if (this.#tracked.has(name)) continue;
+    for (const name of done) {
+      if (this.#tracked.has(name)) continue;
+      let first: string | null = null;
+      let file: string | null = null;
+      for (const sessionFile of files) {
         const paths = subagentPaths(sessionFile, name);
         if (!paths) continue;
-        const tracked: Tracked = {
-          file: paths.jsonl,
-          offset: null,
-          partial: "",
-          state: "idle",
-          reading: false,
-          lastError: null,
-        };
-        this.#tracked.set(name, tracked);
-        void this.#start(name, tracked);
+        first ??= paths.jsonl;
+        if (existsSync(paths.jsonl)) {
+          file = paths.jsonl;
+          break;
+        }
       }
+      file ??= first;
+      if (file === null) continue;
+      const now = Date.now();
+      const tracked: Tracked = {
+        file,
+        offset: null,
+        partial: "",
+        state: "idle",
+        reading: false,
+        lastError: null,
+        lastGrowthAt: now,
+        lastPollAt: 0,
+      };
+      this.#tracked.set(name, tracked);
+      void this.#start(name, tracked);
     }
     this.#syncTimer();
     if (dropped) this.#publish();
@@ -116,7 +143,17 @@ export class SubagentRevivalWatch {
 
   async #read(name: string, tracked: Tracked): Promise<void> {
     if (tracked.reading || tracked.offset === null) return;
+    const now = Date.now();
+    if (
+      tracked.state === "idle" &&
+      now - tracked.lastGrowthAt > IDLE_BACKOFF_AFTER_MS &&
+      now - tracked.lastPollAt < IDLE_POLL_MS
+    )
+      return;
+    tracked.lastPollAt = now;
     tracked.reading = true;
+    const offsetBefore = tracked.offset;
+    const stateBefore = tracked.state;
     try {
       await this.#readOnce(tracked);
       tracked.lastError = null;
@@ -127,6 +164,7 @@ export class SubagentRevivalWatch {
     } finally {
       tracked.reading = false;
     }
+    if (tracked.offset !== offsetBefore || tracked.state !== stateBefore) tracked.lastGrowthAt = Date.now();
     if (this.#tracked.get(name) === tracked) this.#publish();
   }
 

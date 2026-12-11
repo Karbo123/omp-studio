@@ -8,6 +8,7 @@ import {
   findUserEntry,
   fileLeafId,
   parseSessionEntries,
+  pruneSessionForFork,
   type LeafOverride,
 } from "../src/main/tsp/session-tree-file.ts";
 import { applyMessage, createDocument } from "../src/shared/tsp/document.ts";
@@ -26,6 +27,7 @@ import { loadTspFixture, tspDocMessages } from "./tsp-fixtures.ts";
 const sessionDir = path.resolve(import.meta.dirname, "..", "fixtures", "omp-session");
 const linear = readFileSync(path.join(sessionDir, "linear.jsonl"), "utf8");
 const branched = readFileSync(path.join(sessionDir, "branched.jsonl"), "utf8");
+const labeled = readFileSync(path.join(sessionDir, "labeled.jsonl"), "utf8");
 const buildTreeFromSessionText = (text: string, override?: LeafOverride) =>
   buildTreeFromEntries(parseSessionEntries(text), override);
 
@@ -475,5 +477,179 @@ describe("branch_summary 条目和压缩条目", () => {
       applyMessage(doc, message);
       expect(findSummaryPicker(doc)).toBeNull();
     }
+  });
+});
+
+describe("pruneSessionForFork（分叉时按 root → 分叉点 裁剪新会话文件）", () => {
+  const sourceFile = "C:/agent/sessions/--e2e--/2026-10-21T18-14-31-448Z_branched.jsonl";
+  const now = "2026-12-11T00:00:00.000Z";
+  const newId = "01a26aaa-1111-7000-8000-000000000000";
+  const prune = (leafId: string | null) => pruneSessionForFork(branched, { newId, sourceFile, leafId, now });
+
+  it("只保留 root → 分叉点的单链：另一条分支的条目一条都不进新文件", () => {
+    // 47b8e31d（GAMMA）之前 = a6b4e493：BETA 那一整支（b772c2f5 / b05cb500 / d28e91a6）都是旁支。
+    const pruned = prune("a6b4e493");
+    expect(pruned.entries).toBe(6);
+    expect(parseSessionEntries(pruned.text).map((entry) => entry.id)).toEqual([
+      "c98d384e",
+      "7013a55d",
+      "beac8e08",
+      "0ac1f5b8",
+      "42095935",
+      "a6b4e493",
+    ]);
+    expect(pruned.text).not.toContain("b772c2f5");
+    expect(pruned.text).not.toContain("d28e91a6");
+    expect(pruned.text).not.toContain("47b8e31d");
+  });
+
+  it("标题槽保持定宽、只换更新时间；会话头写新 id、父会话文件、分叉点", () => {
+    const lines = prune("a6b4e493").text.trimEnd().split("\n");
+    // omp 的"256 字节标题槽"含行尾换行：行本身 255 字节，裁剪后保持同一宽度。
+    expect(Buffer.byteLength(`${lines[0] as string}\n`, "utf8")).toBe(256);
+    expect(JSON.parse(lines[0] as string)).toMatchObject({ type: "title", updatedAt: now });
+    expect(JSON.parse(lines[1] as string)).toMatchObject({
+      type: "session",
+      id: newId,
+      timestamp: now,
+      parentSession: sourceFile,
+      forkTrigger: "edit",
+      branchOf: "01a15fac-0518-70e8-83a4-c77fcf32657b",
+      providerPromptCacheKey: "01a15fac-0518-70e8-83a4-c77fcf32657b",
+      forkedAt: "a6b4e493",
+    });
+  });
+
+  it("裁剪出来的会话树是一条直线：没有缩进，全部在当前分支", () => {
+    const tree = buildTreeFromEntries(parseSessionEntries(prune("b05cb500").text));
+    expect(tree.map((node) => [node.entryId, node.indent, node.onCurrentBranch, node.current])).toEqual([
+      ["beac8e08", 0, true, false],
+      ["42095935", 0, true, false],
+      ["b772c2f5", 0, true, false],
+      ["b05cb500", 0, true, true],
+    ]);
+    // 回答之后的废弃尾段（d28e91a6）和另一条分支（GAMMA）都不在。
+    expect(parseSessionEntries(prune("b05cb500").text)).toHaveLength(8);
+  });
+
+  it("分叉点在第一条消息之前：只留标题槽、会话头和链上的初始化条目", () => {
+    const pruned = prune("7013a55d");
+    expect(pruned.entries).toBe(2);
+    expect(parseSessionEntries(pruned.text).map((entry) => entry.id)).toEqual(["c98d384e", "7013a55d"]);
+    // null = 连初始化条目都不要，只有头两行。
+    const bare = prune(null);
+    expect(bare.entries).toBe(0);
+    expect(bare.text.trimEnd().split("\n")).toHaveLength(2);
+    expect(parseSessionEntries(bare.text)).toEqual([]);
+  });
+
+  it("断链时把链头的 parentId 接到 null；分叉点不在文件里直接抛错", () => {
+    const text = [
+      JSON.stringify({ type: "session", version: 3, id: "s", timestamp: now, cwd: "C:/p" }),
+      JSON.stringify({ type: "message", id: "u1", parentId: "ghost", message: { role: "user", content: "hi" } }),
+    ].join("\n");
+    const pruned = pruneSessionForFork(text, { newId, sourceFile, leafId: "u1", now });
+    expect(parseSessionEntries(pruned.text).map((entry) => [entry.id, entry.parentId])).toEqual([["u1", null]]);
+    expect(() => prune("nope")).toThrow(/not in this session/);
+    expect(() => pruneSessionForFork("not json", { newId, sourceFile, leafId: null, now })).toThrow(/session header/);
+  });
+
+  it("最后一条非空行写到一半时忽略；中间的坏行仍然抛错", () => {
+    const header = JSON.stringify({ type: "session", version: 3, id: "s", timestamp: now, cwd: "C:/p" });
+    const message = JSON.stringify({
+      type: "message",
+      id: "u1",
+      parentId: null,
+      message: { role: "user", content: "hi" },
+    });
+    const torn = pruneSessionForFork(`${header}\n${message}\n{"type":"mess`, {
+      newId,
+      sourceFile,
+      leafId: "u1",
+      now,
+    });
+    expect(parseSessionEntries(torn.text).map((entry) => entry.id)).toEqual(["u1"]);
+    const broken = `${header}\n${message}\n{not json\n${message.replace('"u1"', '"u2"')}`;
+    expect(() => pruneSessionForFork(broken, { newId, sourceFile, leafId: "u2", now })).toThrow(/not valid JSON/);
+  });
+
+  it("旧标题行没有 pad 时不再强行撑宽首行", () => {
+    const title = { type: "title", title: "旧标题" };
+    const text = [
+      JSON.stringify(title),
+      JSON.stringify({ type: "session", version: 3, id: "s", timestamp: now, cwd: "C:/p" }),
+      JSON.stringify({
+        type: "message",
+        id: "u1",
+        parentId: null,
+        message: { role: "user", content: "hi" },
+      }),
+    ].join("\n");
+    const first = pruneSessionForFork(text, { newId, sourceFile, leafId: "u1", now }).text.split("\n")[0] as string;
+    const slot = JSON.parse(first) as Record<string, unknown>;
+    expect(slot).not.toHaveProperty("pad");
+    expect(first).toBe(JSON.stringify({ ...title, updatedAt: now }));
+  });
+
+  it("标签不在 root → 分叉点链上时重接到链尾：新文件仍是单链，树里保留标签", () => {
+    const pruned = pruneSessionForFork(labeled, { newId, sourceFile, leafId: "75661b9c", now });
+    const entries = parseSessionEntries(pruned.text);
+    // label 78e6f270 挂在打标当时的叶子 75661b9c 下，不在祖先链上：追加到链尾，父链不断。
+    expect(entries.map((entry) => [entry.id, entry.parentId])).toEqual([
+      ["a3840a79", null],
+      ["3044fbb4", "a3840a79"],
+      ["93021031", "3044fbb4"],
+      ["8537bc1c", "93021031"],
+      ["75661b9c", "8537bc1c"],
+      ["78e6f270", "75661b9c"],
+    ]);
+    const tree = buildTreeFromEntries(entries);
+    expect(tree.find((node) => node.entryId === "93021031")?.label).toBe("my label");
+  });
+
+  it("分叉点比标签还早：标签照样追加在裁剪后的链尾，链上每条都闭合", () => {
+    const pruned = pruneSessionForFork(labeled, { newId, sourceFile, leafId: "93021031", now });
+    const entries = parseSessionEntries(pruned.text);
+    expect(entries.map((entry) => [entry.id, entry.parentId])).toEqual([
+      ["a3840a79", null],
+      ["3044fbb4", "a3840a79"],
+      ["93021031", "3044fbb4"],
+      ["78e6f270", "93021031"],
+    ]);
+    expect(buildTreeFromEntries(entries).find((node) => node.entryId === "93021031")?.label).toBe("my label");
+  });
+
+  it("后续被空标签清除的节点分叉后不复活旧标签；链上留着的旧标签会被清除条目盖掉", () => {
+    const clear = JSON.stringify({
+      type: "label",
+      id: "label-clear",
+      parentId: "78e6f270",
+      targetId: "93021031",
+      label: "",
+      timestamp: "2026-10-23T15:41:00.000Z",
+    });
+    // 空标签和旧标签都不在链上：两个都不追加，新文件里没有这个目标的标签。
+    const dropped = pruneSessionForFork(`${labeled.trimEnd()}\n${clear}\n`, {
+      newId,
+      sourceFile,
+      leafId: "75661b9c",
+      now,
+    });
+    expect(dropped.text).not.toContain("78e6f270");
+    expect(dropped.text).not.toContain("label-clear");
+    expect(
+      buildTreeFromEntries(parseSessionEntries(dropped.text)).find((node) => node.entryId === "93021031"),
+    ).not.toHaveProperty("label");
+    // 旧标签本身在链上（分叉点就是它）：追加清除条目，树里不再带标签。
+    const cleared = pruneSessionForFork(`${labeled.trimEnd()}\n${clear}\n`, {
+      newId,
+      sourceFile,
+      leafId: "78e6f270",
+      now,
+    });
+    expect(cleared.text).toContain("label-clear");
+    expect(
+      buildTreeFromEntries(parseSessionEntries(cleared.text)).find((node) => node.entryId === "93021031"),
+    ).not.toHaveProperty("label");
   });
 });

@@ -1,7 +1,7 @@
 // TSP 任务的会话树面板、回溯和分叉（docs/architecture/session-tree.md）：假 omp 回放 omp 18.12.5 录的 fixtures/tsp/session-tree.jsonl
 // （`/tree` → activate 用户消息 → 清空预填的输入框），会话文件是 omp 真实产出的 fixtures/omp-session/linear.jsonl。
 // 假 omp 只有收到和录制一样的 send / activate / edit 才继续回放，所以"输入框里出现那条消息的文字"本身就证明主进程发对了事件。
-import { appendFile, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { appendFile, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { expect, test } from "@playwright/test";
@@ -129,13 +129,17 @@ test("/tree：studio 的会话树面板列出会话文件里的用户消息；�
     await nodes.nth(2).hover();
     await nodes.nth(2).getByTestId("session-tree-more").click();
     await expect(page.getByTestId("session-tree-menu")).toBeVisible();
-    await expect(page.getByTestId("session-tree-rewind-include")).toBeVisible();
-    await expect(page.getByTestId("session-tree-rewind-exclude")).toBeVisible();
-    await expect(page.getByTestId("session-tree-fork-include")).toBeVisible();
-    await expect(page.getByTestId("session-tree-fork-exclude")).toBeVisible();
+    // User 节点只有“回到此条消息之前”一种回溯：不再提供“包含此条消息”的下拉项。
+    await expect(page.getByTestId("session-tree-rewind")).toBeVisible();
+    await expect(page.getByTestId("session-tree-rewind-include")).toHaveCount(0);
+    await expect(page.getByTestId("session-tree-rewind-exclude")).toHaveCount(0);
+    // User 节点只有"回到这条消息之前"一种分叉；含此条消息会把这一轮的 AI 回答带进新会话。
+    await expect(page.getByTestId("session-tree-fork")).toBeVisible();
+    await expect(page.getByTestId("session-tree-fork-include")).toHaveCount(0);
+    await expect(page.getByTestId("session-tree-fork-exclude")).toHaveCount(0);
     await expect(page.getByTestId("session-tree-label-edit")).toBeVisible();
     await expect(page.getByTestId("session-tree-copy-message")).toBeVisible();
-    await page.getByTestId("session-tree-rewind-exclude").click();
+    await page.getByTestId("session-tree-rewind").click();
     await expect(panel).toHaveCount(0);
     await expect(input).toHaveValue(BETA_TEXT, { timeout: 2_000 });
     expect(await received()).toEqual([
@@ -166,6 +170,14 @@ test("⋯ 菜单的「跳转至此」包含当前节点：AI Output 回溯 activ
     await expect(nodes).toHaveCount(4);
     await nodes.nth(1).hover();
     await nodes.nth(1).getByTestId("session-tree-more").click();
+    // AI Output 只保留「含这条回答」的回溯；不含回答要操作它上面的 User 节点。
+    await expect(page.getByTestId("session-tree-rewind-include")).toBeVisible();
+    await expect(page.getByTestId("session-tree-rewind-exclude")).toHaveCount(0);
+    await expect(page.getByTestId("session-tree-rewind")).toHaveCount(0);
+    // AI Output 保留两项分叉：含这条回答 / 不含这条回答。
+    await expect(page.getByTestId("session-tree-fork-include")).toBeVisible();
+    await expect(page.getByTestId("session-tree-fork-exclude")).toBeVisible();
+    await expect(page.getByTestId("session-tree-fork")).toHaveCount(0);
     await page.getByTestId("session-tree-rewind-include").click();
     await expect(panel).toHaveCount(0, { timeout: 30_000 });
     await expect(page.getByTestId("composer-input")).toHaveValue("");
@@ -255,33 +267,45 @@ test("窗口很矮时任务菜单不出窗：最高到窗口底，最后一项�
   }
 });
 
-test('分叉：⋯ 菜单里点"从这里新建会话"新建任务并选中，omp --fork 起的新进程收到 /tree + activate，文字在新任务的输入框里；原任务还在', async () => {
+test('分叉：⋯ 菜单里点"从这里新建会话"新建任务并选中，新会话文件只到分叉点（不带废弃分支），文字在新任务的输入框里；原任务还在', async () => {
   test.setTimeout(120_000);
-  const { launched, received, cleanup } = await start();
+  const { launched, received, cleanup, sessionFile } = await start();
   try {
     const { page } = launched;
     const input = page.getByTestId("composer-input");
+    const original = await readFile(sessionFile, "utf8");
     await input.fill("/tree");
     await page.keyboard.press("Enter");
     const panel = page.getByTestId("session-tree");
     await expect(panel).toBeVisible();
     await panel.getByTestId("session-tree-node").nth(2).hover();
     await panel.getByTestId("session-tree-node").nth(2).getByTestId("session-tree-more").click();
-    await page.getByTestId("session-tree-fork-exclude").click();
+    await page.getByTestId("session-tree-fork").click();
     await expect(panel).toHaveCount(0, { timeout: 30_000 });
     await expect(page.getByTestId("task-row")).toHaveCount(2);
     await expect(page.getByTestId("composer-input")).toHaveValue(BETA_TEXT, { timeout: 20_000 });
     // 被选中的是新任务（侧栏第二行之外的那个）：它的标题记着分叉。
     await expect(page.locator('[data-testid="task-row"][data-selected="true"]')).toHaveCount(1);
-    const events = await received();
-    expect(events.map((event) => event["ev"])).toEqual(["send", "activate", "edit"]);
-    expect(events[1]).toMatchObject({ item: "b772c2f5" });
+    // 新进程不用再移动叶子：studio 起进程前就写好了裁剪过的会话文件，omp 一个 /tree 都没收到
+    // （composer 里的 /tree 是 studio 自己的命令，不发给 omp）。
+    expect(await received()).toEqual([]);
+    // 原会话文件一个字节没变；新文件在同一目录里，只保留到 BETA 之前。
+    expect(await readFile(sessionFile, "utf8")).toBe(original);
+    const dir = path.dirname(sessionFile);
+    const created = (await readdir(dir)).filter((name) => name !== path.basename(sessionFile));
+    expect(created).toHaveLength(1);
+    const forked = await readFile(path.join(dir, created[0] as string), "utf8");
+    expect(forked).not.toContain("b772c2f5");
+    expect(JSON.parse(forked.split("\n")[1] as string)).toMatchObject({
+      parentSession: sessionFile,
+      forkedAt: "a6b4e493",
+    });
   } finally {
     await cleanup();
   }
 });
 
-test("分叉：用户消息悬停按钮行里 studio 加的分叉按钮，和面板里的分叉同一条路（新任务选中、文字进输入框、omp 收到 /tree + activate）", async () => {
+test("分叉：用户消息悬停按钮行里 studio 加的分叉按钮，和面板里的分叉同一条路（新任务选中、文字进输入框、omp 不收 /tree）", async () => {
   test.setTimeout(120_000);
   const { launched, received, cleanup } = await start();
   try {
@@ -295,9 +319,7 @@ test("分叉：用户消息悬停按钮行里 studio 加的分叉按钮，和面
     await expect(page.getByTestId("task-row")).toHaveCount(2, { timeout: 30_000 });
     await expect(page.getByTestId("composer-input")).toHaveValue(BETA_TEXT, { timeout: 20_000 });
     await expect(page.locator('[data-testid="task-row"][data-selected="true"]')).toHaveCount(1);
-    const events = await received();
-    expect(events.map((event) => event["ev"])).toEqual(["send", "activate", "edit"]);
-    expect(events[1]).toMatchObject({ item: "b772c2f5" });
+    expect(await received()).toEqual([]);
   } finally {
     await cleanup();
   }
@@ -329,7 +351,7 @@ test("编辑：用户消息悬停按钮行里 studio 加的编辑按钮，只把
   }
 });
 
-test("回答下方用量行上 studio 的分叉（一直显示）：最后一条回答 = omp --fork 原样，新进程不收任何事件；新任务选中、输入框空着", async () => {
+test("回答下方用量行上 studio 的分叉（一直显示）：最后一条回答 = 新会话文件保留整条链，新进程不收任何事件；新任务选中、输入框空着", async () => {
   test.setTimeout(120_000);
   const { launched, received, cleanup } = await start();
   try {
@@ -354,10 +376,9 @@ test("回答下方用量行上 studio 的分叉（一直显示）：最后一条
   }
 });
 
-test("回答下方用量行上的分叉：更早的回答 → 新进程 /tree + activate 那条助手消息（omp 不预填，不发 edit），输入框空着", async () => {
+test("回答下方用量行上的分叉：更早的回答 → 新会话文件只到这条回答，输入框空着、omp 不收 /tree", async () => {
   test.setTimeout(120_000);
-  // session-tree-answer：同 session-tree 的录制，activate 的是 ALPHA 的回答（42095935），omp 的输入框不预填（omp 18.18.2 实测）。
-  const { launched, received, cleanup } = await start("session-tree-answer");
+  const { launched, received, cleanup, sessionFile } = await start("session-tree-answer");
   try {
     const { page } = launched;
     const usage = page.locator('[data-testid="tsp-view"] [data-role="omp.turn.usage"]');
@@ -365,12 +386,16 @@ test("回答下方用量行上的分叉：更早的回答 → 新进程 /tree + 
     await usage.nth(0).getByTestId("tsp-answer-fork").click();
     await expect(page.getByTestId("task-row")).toHaveCount(2, { timeout: 30_000 });
     await expect(page.locator('[data-testid="task-row"][data-selected="true"]')).toHaveCount(1);
-    await expect.poll(received, { timeout: 20_000 }).toEqual([
-      { ev: "send", sf: "s:1", id: "j.line/input", text: "/tree" },
-      { ev: "activate", sf: "s:1", id: "s.^picker", item: "42095935" },
-    ]);
-    // omp 移到 ALPHA 的回答后重画对话只到它，这一步录制里没有（实测见 docs/architecture/session-tree.md）；这里只看发给 omp 的事件和输入框。
     await expect(page.getByTestId("composer-input")).toHaveValue("");
+    // 新会话文件只保留到 ALPHA 的回答（42095935）：BETA 那一轮不在里面，进程也不用再 /tree。
+    const dir = path.dirname(sessionFile);
+    const created = async () =>
+      (await readdir(dir)).filter((name) => name.endsWith(".jsonl") && name !== path.basename(sessionFile));
+    await expect.poll(async () => (await created()).length).toBe(1);
+    const forked = await readFile(path.join(dir, (await created())[0] as string), "utf8");
+    expect(forked).not.toContain("b772c2f5");
+    expect(JSON.parse(forked.split("\n")[1] as string)).toMatchObject({ forkedAt: "42095935" });
+    expect(await received()).toEqual([]);
   } finally {
     await cleanup();
   }
@@ -389,7 +414,7 @@ test("回溯并摘要：勾选面板底部的开关再选一条消息，omp 收�
     await panel.getByTestId("session-tree-summarize").check();
     await panel.getByTestId("session-tree-node").nth(2).hover();
     await panel.getByTestId("session-tree-node").nth(2).getByTestId("session-tree-more").click();
-    await page.getByTestId("session-tree-rewind-exclude").click();
+    await page.getByTestId("session-tree-rewind").click();
     await expect(panel).toHaveCount(0, { timeout: 30_000 });
     await expect(input).toHaveValue(BETA_TEXT, { timeout: 20_000 });
     expect((await received()).map((event) => event["ev"])).toEqual(["send", "select", "action", "edit"]);
@@ -460,7 +485,7 @@ test("回溯重画对话后，之前的 omp 状态行随旧节点消失，不挂
     const panel = page.getByTestId("session-tree");
     await panel.getByTestId("session-tree-node").nth(0).hover();
     await panel.getByTestId("session-tree-node").nth(0).getByTestId("session-tree-more").click();
-    await page.getByTestId("session-tree-rewind-exclude").click();
+    await page.getByTestId("session-tree-rewind").click();
     await expect(panel).toHaveCount(0, { timeout: 30_000 });
     await expect(notes).toHaveText(["Navigated to selected point"]);
   } finally {

@@ -67,6 +67,8 @@ export class TaskRegistry {
   readonly #file: string;
   #data: TasksFile = { version: 1, projects: [], tasks: [] };
   #writing: Promise<void> = Promise.resolve();
+  /** 同一个路径的 addProject 同时只跑一个：并发调用（拖放、打开历史会话）会写进重复项目。 */
+  readonly #addingProjects = new Map<string, Promise<Project>>();
 
   constructor(file: string) {
     this.#file = file;
@@ -137,7 +139,18 @@ export class TaskRegistry {
   }
 
   /** 已有同路径项目就返回它；它被移出列表（hidden）的话重新显示：用户又打开、恢复了这个文件夹。 */
-  async addProject(dir: string): Promise<Project> {
+  addProject(dir: string): Promise<Project> {
+    const key = pathKey(dir);
+    const pending = this.#addingProjects.get(key);
+    if (pending !== undefined) return pending;
+    const job = this.#addProject(dir).finally(() => {
+      this.#addingProjects.delete(key);
+    });
+    this.#addingProjects.set(key, job);
+    return job;
+  }
+
+  async #addProject(dir: string): Promise<Project> {
     const existing = this.findProjectByPath(dir);
     if (existing && !existing.hidden) return existing;
     if (existing) return this.setProjectHidden(existing.id, false);

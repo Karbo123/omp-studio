@@ -145,6 +145,14 @@ describe("TaskRegistry（tasks.json）", () => {
     expect(registry.listProjects()).toHaveLength(1);
   });
 
+  it("并发 addProject 同一个目录只写一个项目", async () => {
+    const registry = new TaskRegistry(path.join(scratch, "concurrent.json"));
+    const dir = path.join(scratch, "Concurrent");
+    const projects = await Promise.all(Array.from({ length: 8 }, () => registry.addProject(dir)));
+    expect(new Set(projects.map((project) => project.id)).size).toBe(1);
+    expect(registry.listProjects()).toHaveLength(1);
+  });
+
   it("按会话文件找任务，路径比较和项目一样规范化", async () => {
     const registry = new TaskRegistry(path.join(scratch, "c.json"));
     const project = await registry.addProject(scratch);

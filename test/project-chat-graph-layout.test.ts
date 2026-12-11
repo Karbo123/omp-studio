@@ -2,10 +2,11 @@
 // 数据全部是内存里的会话文件文本，不读 ~/.omp；会话文件格式和 session-index.test.ts 一致。
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import type { ProjectChatGraphView, TaskId } from "../src/shared/ipc.ts";
+import type { ProjectChatGraphSession, ProjectChatGraphView, TaskId } from "../src/shared/ipc.ts";
 import type { IndexedSession } from "../src/main/history/session-index.ts";
 import {
   buildProjectGraphCurveGeometry,
+  clampCurveAdjustment,
   filterProjectGraphComponent,
   layoutProjectChatGraph,
   projectGraphCurveEdgePad,
@@ -19,6 +20,7 @@ import {
   sessionBranchSummary,
 } from "../src/shared/project-chat-graph-layout.ts";
 import { buildProjectChatGraph, type ProjectChatGraphDeps } from "../src/main/history/project-chat-graph.ts";
+import { pathKey } from "../src/main/tasks/task-registry.ts";
 import { parseSessionEntries } from "../src/main/tsp/session-tree-file.ts";
 
 const projectCwd = path.resolve("chat graph 项目");
@@ -112,18 +114,33 @@ async function graph(): Promise<ProjectChatGraphView> {
   return buildProjectChatGraph(projectCwd, deps());
 }
 
-/** 旧布局断言只看 User Input：去掉 AI Output，并把父指针收回到最近的 User 祖先。 */
+/** 同一会话里往上的最近一个 User 节点（旧断言只看 User Input）；到根还没有就 null。 */
+function nearestUserAncestor(
+  byKey: ReadonlyMap<string, ProjectChatGraphView["nodes"][number]>,
+  userKeys: ReadonlySet<string>,
+  sessionId: string,
+  entryId: string | null,
+): string | null {
+  let current = entryId;
+  while (current !== null && !userKeys.has(`${sessionId}:${current}`)) {
+    current = byKey.get(`${sessionId}:${current}`)?.parentEntryId ?? null;
+  }
+  return current;
+}
+
+/** 旧布局断言只看 User Input：去掉 AI Output，并把父指针 / 跨会话锚点收回到最近的 User 祖先。 */
 async function userGraph(): Promise<ProjectChatGraphView> {
   const view = await graph();
   const byKey = new Map(view.nodes.map((node) => [node.nodeKey, node] as const));
+  const parentSessionOf = new Map(view.sessions.map((session) => [session.id, session.parentId] as const));
   const users = view.nodes.filter((node) => node.kind === "user");
   const userKeys = new Set(users.map((node) => node.nodeKey));
   const nodes = users.map((node) => {
-    let parentEntryId = node.parentEntryId;
-    while (parentEntryId !== null && !userKeys.has(`${node.sessionId}:${parentEntryId}`)) {
-      parentEntryId = byKey.get(`${node.sessionId}:${parentEntryId}`)?.parentEntryId ?? null;
-    }
-    return { ...node, parentEntryId };
+    const parentEntryId = nearestUserAncestor(byKey, userKeys, node.sessionId, node.parentEntryId);
+    const parentSessionId = parentSessionOf.get(node.sessionId) ?? null;
+    const crossSessionFrom =
+      parentSessionId === null ? null : nearestUserAncestor(byKey, userKeys, parentSessionId, node.crossSessionFrom);
+    return { ...node, parentEntryId, crossSessionFrom };
   });
   const nodeKeys = new Set(nodes.map((node) => node.nodeKey));
   return {
@@ -134,10 +151,11 @@ async function userGraph(): Promise<ProjectChatGraphView> {
 }
 
 describe("buildProjectChatGraph", () => {
-  it("跨会话分叉：parentSession 是父会话文件路径时接到两份文件共有的最后一条用户消息", async () => {
+  it("跨会话分叉：共享前缀去重，子会话只画自己新产生的消息并挂到真实分叉点", async () => {
     const view = await graph();
     expect(view.sessions.map((session) => session.id)).toEqual(["s1", "s2"]);
     expect(view.sessions[1]?.parentId).toBe("s1");
+    // s2 文件是整份复制的父会话：u1/a1/u2/a2 与 s1 同 id，不重复画，只留它自己新发的 u5/a5。
     expect(view.nodes.map((node) => node.nodeKey)).toEqual([
       "s1:u1",
       "s1:a1",
@@ -145,18 +163,53 @@ describe("buildProjectChatGraph", () => {
       "s1:a2",
       "s1:u3",
       "s1:a3",
-      "s2:u1",
-      "s2:a1",
-      "s2:u2",
-      "s2:a2",
       "s2:u5",
       "s2:a5",
     ]);
     // 压缩点不单独成节点，u2 接在本轮 AI Output 上。
     expect(view.nodes.find((node) => node.nodeKey === "s1:u2")?.parentEntryId).toBe("a1");
-    expect(view.nodes.find((node) => node.nodeKey === "s2:u1")?.crossSessionFrom).toBe("u2");
-    expect(view.edges).toContainEqual({ source: "s1:u2", target: "s2:u1", crossSession: true });
+    expect(view.nodes.find((node) => node.nodeKey === "s2:u5")?.parentEntryId).toBeNull();
+    expect(view.nodes.find((node) => node.nodeKey === "s2:u5")?.crossSessionFrom).toBe("a2");
+    expect(view.nodes.find((node) => node.nodeKey === "s2:a5")?.parentEntryId).toBe("u5");
+    expect(view.edges).toContainEqual({ source: "s1:a2", target: "s2:u5", crossSession: true });
     expect(view.edges.filter((edge) => edge.crossSession)).toHaveLength(1);
+  });
+
+  it("子会话从合并 AI Output 的中间助手条目分叉：锚点仍落到合并后的节点", async () => {
+    const midFile = fileOf("2026-02-01T00-00-00-000Z_mid");
+    const childFile = fileOf("2026-02-02T00-00-00-000Z_child");
+    const midText = [
+      header("mid"),
+      user("u1", null, "2026-02-01T00:00:00.000Z", "问"),
+      assistant("m1", "u1", "2026-02-01T00:01:00.000Z"),
+      assistant("m2", "m1", "2026-02-01T00:02:00.000Z"),
+      user("u2", "m2", "2026-02-01T00:03:00.000Z", "继续"),
+    ].join("\n");
+    // 子会话在 m1（合并节点的中间条目）之后分叉，父会话的展示节点只以 m2 为 entryId。
+    const childText = [
+      header("child", midFile),
+      user("u1", null, "2026-02-01T00:00:00.000Z", "问"),
+      assistant("m1", "u1", "2026-02-01T00:01:00.000Z"),
+      user("c1", "m1", "2026-02-02T00:01:00.000Z", "分叉后"),
+    ].join("\n");
+    const view = await buildProjectChatGraph(projectCwd, {
+      sessions: [indexed("mid", midFile, null, 10), indexed("child", childFile, midFile, 20)],
+      links: [],
+      readEntries: async (file) => parseSessionEntries(file === midFile ? midText : childText),
+    });
+    expect(view.nodes.map((node) => node.nodeKey)).toEqual(["mid:u1", "mid:m2", "mid:u2", "child:c1"]);
+    expect(view.edges.find((edge) => edge.target === "child:c1")).toMatchObject({
+      source: "mid:m2",
+      crossSession: true,
+    });
+  });
+
+  it("leafOverride 明确回溯到第一条消息之前时给会话标 rewoundToRoot", async () => {
+    const view = await buildProjectChatGraph(
+      projectCwd,
+      deps({ leafOverrides: new Map([[pathKey(s1File), { afterEntryId: "a3", leafId: null }]]) }),
+    );
+    expect(view.sessions.find((session) => session.id === "s1")?.rewoundToRoot).toBe(true);
   });
 
   it("只保留和焦点会话连通的那张图，孤立根会话被过滤", async () => {
@@ -255,21 +308,245 @@ describe("buildProjectChatGraph", () => {
   });
 });
 
+describe("真实结构：回溯后 fork 的整份复制会话", () => {
+  const parentFile = fileOf("2026-02-01T00-00-00-000Z_parent");
+  const childFile = fileOf("2026-02-02T00-00-00-000Z_child");
+  const pristineFile = fileOf("2026-02-03T00-00-00-000Z_pristine");
+  const replayFile = fileOf("2026-02-04T00-00-00-000Z_replay");
+  // A→F 的原始主线；之后回溯到 C 再问一轮 G，D→F 因此变成废弃分支。
+  const parentLines = [
+    header("parent"),
+    user("u1", null, "2026-02-01T00:00:00.000Z", "A"),
+    assistant("a1", "u1", "2026-02-01T00:01:00.000Z"),
+    user("u2", "a1", "2026-02-01T00:02:00.000Z", "B"),
+    assistant("a2", "u2", "2026-02-01T00:03:00.000Z"),
+    user("u3", "a2", "2026-02-01T00:04:00.000Z", "C"),
+    assistant("a3", "u3", "2026-02-01T00:05:00.000Z"),
+    user("u4", "a3", "2026-02-01T00:06:00.000Z", "D"),
+    assistant("a4", "u4", "2026-02-01T00:07:00.000Z"),
+    user("u5", "a4", "2026-02-01T00:08:00.000Z", "E"),
+    assistant("a5", "u5", "2026-02-01T00:09:00.000Z"),
+    user("u6", "a5", "2026-02-01T00:10:00.000Z", "F"),
+    assistant("a6", "u6", "2026-02-01T00:11:00.000Z"),
+    user("u7", "a3", "2026-02-01T00:20:00.000Z", "G"),
+    assistant("a7", "u7", "2026-02-01T00:21:00.000Z"),
+  ];
+  const parentText = parentLines.join("\n");
+  // 从 E 的回答 fork 出来：omp --fork 整份复制父会话文件（含 D→F 和 G 两条分支），再发一轮 H。
+  const childText = [
+    header("child", "parent"),
+    ...parentLines.slice(1),
+    user("u8", "a5", "2026-02-02T00:00:00.000Z", "H"),
+    assistant("a8", "u8", "2026-02-02T00:01:00.000Z"),
+  ].join("\n");
+
+  const readFrom = (texts: Record<string, string>) => async (file: string) => {
+    const text = texts[file];
+    if (text === undefined) throw new Error(`no session fixture for ${file}`);
+    return parseSessionEntries(text);
+  };
+
+  it("子会话只画新消息并挂到真实分叉点，父会话最早的主线保持水平骨干", async () => {
+    const view = await buildProjectChatGraph(projectCwd, {
+      sessions: [indexed("parent", parentFile, null, 10), indexed("child", childFile, "parent", 20)],
+      links: [],
+      readEntries: readFrom({ [parentFile]: parentText, [childFile]: childText }),
+    });
+    // 复制来的 A→G 前缀（含继承来的废弃分支）一个都不画。
+    expect(view.nodes.filter((node) => node.sessionId === "child").map((node) => node.nodeKey)).toEqual([
+      "child:u8",
+      "child:a8",
+    ]);
+    // 真实分叉点是 E 的回答 a5，不是父会话最后一条用户消息 u7。
+    expect(view.nodes.find((node) => node.nodeKey === "child:u8")?.crossSessionFrom).toBe("a5");
+    expect(view.edges.filter((edge) => edge.crossSession)).toEqual([
+      { source: "parent:a5", target: "child:u8", crossSession: true },
+    ]);
+
+    const layout = layoutProjectChatGraph({ ...view, currentSessionId: "parent" });
+    const backbone = layout.curves.find((curve) => curve.id === "parent:u1")!;
+    // 水平骨干是 A→F 这条最早发出的主线：回溯出来的 G 从 C 向下分叉，不抢水平线。
+    expect(backbone.nodeKeys).toEqual([
+      "parent:u1",
+      "parent:a1",
+      "parent:u2",
+      "parent:a2",
+      "parent:u3",
+      "parent:a3",
+      "parent:u4",
+      "parent:a4",
+      "parent:u5",
+      "parent:a5",
+      "parent:u6",
+      "parent:a6",
+    ]);
+    const rewind = layout.curves.find((curve) => curve.nodeKeys.includes("parent:u7"))!;
+    expect(rewind.parentCurveId).toBe(backbone.id);
+    expect(rewind.anchorNodeKey).toBe("parent:a3");
+    expect(rewind.segments.every((segment) => segment.active)).toBe(true);
+    // A→E 在活跃路径上（子会话还挂在 a5 上），F 已废弃：同一曲线先实线后虚线。
+    expect(backbone.segments.map((segment) => segment.active)).toEqual([
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      false,
+      false,
+      false,
+    ]);
+    // 拓扑不变量：任何曲线上都不允许出现“虚线段 → 实线段”。
+    for (const curve of layout.curves) {
+      let sawInactive = false;
+      for (const segment of curve.segments) {
+        if (!segment.active) sawInactive = true;
+        else expect(sawInactive).toBe(false);
+      }
+    }
+    const child = layout.curves.find((curve) => curve.sessionId === "child")!;
+    expect(child.nodeKeys).toEqual(["child:u8", "child:a8"]);
+    expect(child.anchorNodeKey).toBe("parent:a5");
+    // 子会话从 E（Turn 5）接着数：新提问是 Turn 6。
+    expect(layout.nodes.find((node) => node.nodeKey === "child:u8")?.turn).toBe(6);
+  });
+
+  it("刚 fork 还没发消息的子会话：只画分叉点本身，不复制共享前缀", async () => {
+    const view = await buildProjectChatGraph(projectCwd, {
+      sessions: [indexed("parent", parentFile, null, 10), indexed("pristine", pristineFile, "parent", 20)],
+      links: [],
+      readEntries: readFrom({ [parentFile]: parentText, [pristineFile]: parentText }),
+    });
+    // 文件是父会话的整份拷贝：只留当前分支最后一条（a7）当锚点，不重复画 A→G。
+    expect(view.nodes.filter((node) => node.sessionId === "pristine").map((node) => node.nodeKey)).toEqual([
+      "pristine:a7",
+    ]);
+    expect(view.nodes.find((node) => node.nodeKey === "pristine:a7")?.crossSessionFrom).toBe("a7");
+    const layout = layoutProjectChatGraph({ ...view, currentSessionId: "parent" });
+    const pristine = layout.curves.find((curve) => curve.sessionId === "pristine")!;
+    expect(pristine.nodeKeys).toEqual(["pristine:a7"]);
+    expect(pristine.anchorNodeKey).toBe("parent:a7");
+    // 和父会话是同一条消息：轮次照抄父会话（Turn 7），不再 +1。
+    expect(layout.nodes.find((node) => node.nodeKey === "pristine:a7")?.turn).toBe(7);
+  });
+
+  it("和父会话没有共同条目（手造 / 重放的会话）时按时间挂到父会话最后一个用户消息", async () => {
+    const replayText = [
+      header("replay", "parent"),
+      user("r1", null, "2026-02-04T00:00:00.000Z", "重放的一轮"),
+      assistant("r2", "r1", "2026-02-04T00:01:00.000Z"),
+    ].join("\n");
+    const view = await buildProjectChatGraph(projectCwd, {
+      sessions: [indexed("parent", parentFile, null, 10), indexed("replay", replayFile, "parent", 20)],
+      links: [],
+      readEntries: readFrom({ [parentFile]: parentText, [replayFile]: replayText }),
+    });
+    expect(view.nodes.filter((node) => node.sessionId === "replay").map((node) => node.nodeKey)).toEqual([
+      "replay:r1",
+      "replay:r2",
+    ]);
+    // 文件名时间 2026-02-04 晚于父会话所有用户消息：锚点是最后一条用户消息 u7。
+    expect(view.nodes.find((node) => node.nodeKey === "replay:r1")?.crossSessionFrom).toBe("u7");
+    // 没有共同条目也保持自己的同会话父子链。
+    expect(view.nodes.find((node) => node.nodeKey === "replay:r2")?.parentEntryId).toBe("r1");
+  });
+});
+
+describe("三级跨会话分叉（S1 → S2 → S3）", () => {
+  const g1 = fileOf("2026-03-01T00-00-00-000Z_g1");
+  const g2 = fileOf("2026-03-02T00-00-00-000Z_g2");
+  const g3 = fileOf("2026-03-03T00-00-00-000Z_g3");
+  const g4 = fileOf("2026-03-04T00-00-00-000Z_g4");
+  const prefix = [
+    user("u1", null, "2026-03-01T00:00:00.000Z", "one"),
+    assistant("a1", "u1", "2026-03-01T00:01:00.000Z"),
+    user("u2", "a1", "2026-03-01T00:02:00.000Z", "two"),
+    assistant("a2", "u2", "2026-03-01T00:03:00.000Z"),
+  ];
+  const texts: Record<string, string> = {
+    [g1]: [header("g1"), ...prefix].join("\n"),
+    // S2 从 S1 的 a2 fork 出来，只多一轮 u5/a5。
+    [g2]: [
+      header("g2", g1),
+      ...prefix,
+      user("u5", "a2", "2026-03-02T00:00:00.000Z", "five"),
+      assistant("a5", "u5", "2026-03-02T00:01:00.000Z"),
+    ].join("\n"),
+    // S3 从 S2 里被去重掉的共享前缀 a2 分叉：真正画 a2 的是 S1，不是直接父会话 S2。
+    [g3]: [
+      header("g3", g2),
+      ...prefix,
+      user("u6", "a2", "2026-03-03T00:00:00.000Z", "six"),
+      assistant("a6", "u6", "2026-03-03T00:01:00.000Z"),
+    ].join("\n"),
+    // S4 从 S1 的 u2 之前分叉：只有共享前缀，自己还没发新消息，叶子停在用户消息上。
+    [g4]: [header("g4", g1), ...prefix.slice(0, 3)].join("\n"),
+  };
+  const graphOfAll = () =>
+    buildProjectChatGraph(projectCwd, {
+      sessions: [
+        indexed("g1", g1, null, 10),
+        indexed("g2", g2, g1, 20),
+        indexed("g3", g3, g2, 30),
+        indexed("g4", g4, g1, 40),
+      ],
+      links: [],
+      readEntries: async (file) => {
+        const text = texts[file];
+        if (text === undefined) throw new Error(`no session fixture for ${file}`);
+        return parseSessionEntries(text);
+      },
+    });
+
+  it("S3 的锚点是 S1 里真正画出共享前缀的节点，不是直接父会话", async () => {
+    const view = await graphOfAll();
+    expect(view.nodes.filter((node) => node.sessionId === "g3").map((node) => node.nodeKey)).toEqual([
+      "g3:u6",
+      "g3:a6",
+    ]);
+    expect(view.nodes.find((node) => node.nodeKey === "g3:u6")?.crossSessionFrom).toBe("a2");
+    expect(view.edges).toContainEqual({ source: "g1:a2", target: "g3:u6", crossSession: true });
+    expect(view.edges.some((edge) => edge.crossSession && edge.source.startsWith("g2:"))).toBe(false);
+  });
+
+  it("布局接回 S1 的锚点、轮次衔接；刚分叉未发消息的占位节点不 +1", async () => {
+    const view = await graphOfAll();
+    const layout = layoutProjectChatGraph({ ...view, currentSessionId: "g1" });
+    const root = layout.curves.find((curve) => curve.id === "g1:u1")!;
+    const third = layout.curves.find((curve) => curve.id === "g3:u6")!;
+    expect(third.parentCurveId).toBe(root.id);
+    expect(third.anchorNodeKey).toBe("g1:a2");
+    const anchor = root.ticks.find((tick) => tick.nodeKey === "g1:a2")!;
+    expect(third.p0.x).toBeCloseTo(anchor.point.x, 6);
+    expect(third.p0.y).toBeCloseTo(anchor.point.y, 6);
+    expect(layout.nodes.find((node) => node.nodeKey === "g3:u6")?.turn).toBe(3);
+    // 占位节点就是 S1 的 u2：轮次照抄（Turn 2），不再 +1。
+    const placeholder = layout.curves.find((curve) => curve.id === "g4:u2")!;
+    expect(placeholder.anchorNodeKey).toBe("g1:u2");
+    expect(layout.nodes.find((node) => node.nodeKey === "g4:u2")?.turn).toBe(2);
+  });
+});
+
 describe("layoutProjectChatGraph", () => {
   it("每条连续分支一条曲线：根曲线、跨会话子曲线、lane 和精确分叉锚点", async () => {
     const view = await userGraph();
     const layout = layoutProjectChatGraph({ ...view, currentSessionId: "s1" });
-    expect(layout.nodes.map((node) => node.nodeKey)).toEqual(["s1:u1", "s1:u2", "s1:u3", "s2:u1", "s2:u2", "s2:u5"]);
-    expect(layout.nodes.map((node) => node.lane)).toEqual([0, 0, 0, 1, 1, 1]);
-    expect(layout.nodes.map((node) => node.turn)).toEqual([1, 2, 3, 1, 2, 3]);
-    expect(layout.nodes.map((node) => node.turnIndex)).toEqual([1, 2, 3, 1, 2, 3]);
-    expect(layout.curves.map((curve) => curve.id)).toEqual(["s1:u1", "s2:u1"]);
+    expect(layout.nodes.map((node) => node.nodeKey)).toEqual(["s1:u1", "s1:u2", "s1:u3", "s2:u5"]);
+    expect(layout.nodes.map((node) => node.lane)).toEqual([0, 0, 0, 1]);
+    // 子会话从父会话 u2（Turn 2）接着数：它的第一条新提问是 Turn 3，不会又回到 Turn 1。
+    expect(layout.nodes.map((node) => node.turn)).toEqual([1, 2, 3, 3]);
+    expect(layout.nodes.map((node) => node.turnIndex)).toEqual([1, 2, 3, 1]);
+    expect(layout.curves.map((curve) => curve.id)).toEqual(["s1:u1", "s2:u5"]);
 
     const root = layout.curves[0]!;
     const child = layout.curves[1]!;
     expect(root.nodeKeys).toEqual(["s1:u1", "s1:u2", "s1:u3"]);
     expect(root.parentCurveId).toBeNull();
-    expect(child.nodeKeys).toEqual(["s2:u1", "s2:u2", "s2:u5"]);
+    expect(child.nodeKeys).toEqual(["s2:u5"]);
     expect(child.parentCurveId).toBe(root.id);
     expect(child.anchorNodeKey).toBe("s1:u2");
     expect(child.crossSession).toBe(true);
@@ -279,9 +556,13 @@ describe("layoutProjectChatGraph", () => {
     expect(child.p0.y).toBeCloseTo(anchor.point.y, 6);
     // 圆弧切点之后才放刻度：全部在水平尾段上，法线固定竖直。
     expect(child.tangentX).toBeGreaterThan(child.p0.x);
-    expect(child.ticks[0]!.point.x).toBeCloseTo(child.tangentX + projectGraphCurveEdgePad, 4);
-    expect(child.ticks.at(-1)!.point.x).toBeCloseTo(child.p1.x - projectGraphCurveEdgePad, 4);
-    expect(child.ticks[0]!.point.x - child.tangentX).toBeCloseTo(child.p1.x - child.ticks.at(-1)!.point.x, 6);
+    // 子会话现在只有一条新消息：单个刻度居中，两端留白相同。
+    expect(child.ticks).toHaveLength(1);
+    const childTickX = child.ticks[0]!.point.x;
+    expect(childTickX - (child.tangentX + projectGraphCurveEdgePad)).toBeCloseTo(
+      child.p1.x - projectGraphCurveEdgePad - childTickX,
+      6,
+    );
     expect(child.ticks.every((tick) => tick.point.y === child.p1.y)).toBe(true);
     expect(child.ticks[0]!.normal).toEqual({ x: 0, y: 1 });
     // 标题从切点之后开始，并放在弯头内侧。
@@ -311,8 +592,8 @@ describe("layoutProjectChatGraph", () => {
     }
     expect(layout.width).toBeGreaterThan(0);
     expect(layout.height).toBe(projectGraphPad * 2 + projectGraphLaneHeight);
-    expect(layout.visible).toBe(6);
-    expect(layout.total).toBe(6);
+    expect(layout.visible).toBe(4);
+    expect(layout.total).toBe(4);
   });
 
   it("User Input 与 AI Output 一起排布：AI 节点共用当前轮，曲线刻度不重叠", async () => {
@@ -325,22 +606,13 @@ describe("layoutProjectChatGraph", () => {
       ["s1:a2", "assistant", 2],
       ["s1:u3", "user", 3],
       ["s1:a3", "assistant", 3],
-      ["s2:u1", "user", 1],
-      ["s2:a1", "assistant", 1],
-      ["s2:u2", "user", 2],
-      ["s2:a2", "assistant", 2],
       ["s2:u5", "user", 3],
       ["s2:a5", "assistant", 3],
     ]);
-    expect(layout.curves.find((curve) => curve.id === "s1:u1")?.nodeKeys).toEqual([
-      "s1:u1",
-      "s1:a1",
-      "s1:u2",
-      "s1:a2",
-      "s1:u3",
-      "s1:a3",
-    ]);
-    expect(layout.total).toBe(12);
+    expect(layout.curves.find((curve) => curve.id === "s1:u1")?.nodeKeys).toEqual(["s1:u1", "s1:a1", "s1:u2", "s1:a2"]);
+    // u3 和 a2 是 u2 下的两条分支：新分支单独一条曲线，不再被折进主续线。
+    expect(layout.curves.find((curve) => curve.id === "s1:u3")?.nodeKeys).toEqual(["s1:u3", "s1:a3"]);
+    expect(layout.total).toBe(8);
   });
 
   it("会话没有任何 onCurrentBranch 节点时，退到最后一条路径，不把整条会话误画成虚线", async () => {
@@ -353,7 +625,58 @@ describe("layoutProjectChatGraph", () => {
     expect(layout.curves.every((curve) => curve.segments.every((segment) => segment.active))).toBe(true);
   });
 
-  it("同会话分叉另起一条子曲线，父曲线沿当前分支继续；兄弟曲线不会挤在同一 lane", async () => {
+  it("明确回溯到根的会话不兜底点亮末尾节点；其它会话照常兜底", () => {
+    const session = (id: string, rewoundToRoot: boolean): ProjectChatGraphSession => ({
+      id,
+      taskId: null,
+      title: id,
+      file: `${id}.jsonl`,
+      cwd: projectCwd,
+      modifiedAt: 1,
+      startedAt: 1,
+      parentId: null,
+      ...(rewoundToRoot ? { rewoundToRoot: true } : {}),
+      lastTurn: null,
+    });
+    const node = (sessionId: string, entryId: string, kind: "user" | "assistant", parentEntryId: string | null) => ({
+      nodeKey: `${sessionId}:${entryId}`,
+      sessionId,
+      taskId: null,
+      entryId,
+      kind,
+      timestamp: 1,
+      text: entryId,
+      label: null,
+      parentEntryId,
+      crossSessionFrom: null,
+      onCurrentBranch: false,
+      current: false,
+      hasReply: kind === "user",
+      lastTurn: null,
+    });
+    const layout = layoutProjectChatGraph({
+      cwd: projectCwd,
+      sessions: [session("r", true), session("o", false)],
+      nodes: [
+        node("r", "u1", "user", null),
+        node("r", "a1", "assistant", "u1"),
+        node("o", "u2", "user", null),
+        node("o", "a2", "assistant", "u2"),
+      ],
+      edges: [
+        { source: "r:u1", target: "r:a1", crossSession: false },
+        { source: "o:u2", target: "o:a2", crossSession: false },
+      ],
+      skippedSessions: 0,
+      currentSessionId: "r",
+    });
+    const r = layout.curves.find((curve) => curve.nodeKeys.every((key) => key.startsWith("r:")));
+    const o = layout.curves.find((curve) => curve.nodeKeys.every((key) => key.startsWith("o:")));
+    expect(r?.segments.every((segment) => !segment.active)).toBe(true);
+    expect(o?.segments.some((segment) => segment.active)).toBe(true);
+  });
+
+  it("同会话分叉另起一条子曲线：主续线按最早创建，兄弟曲线不会挤在同一 lane", async () => {
     const view = await userGraph();
     const branch = { ...view.nodes[2]!, nodeKey: "s1:u4", entryId: "u4", parentEntryId: "u2", current: false };
     view.nodes.splice(3, 0, branch);
@@ -366,7 +689,7 @@ describe("layoutProjectChatGraph", () => {
     expect(fourth?.parentCurveId).toBe("s1:u1");
     expect(fourth?.anchorNodeKey).toBe("s1:u2");
     expect(fourth?.lane).toBe(1);
-    expect(layout.nodes.find((node) => node.nodeKey === "s2:u1")?.lane).toBe(2);
+    expect(layout.nodes.find((node) => node.nodeKey === "s2:u5")?.lane).toBe(2);
   });
 
   it("同会话 tree 回溯：旧分支是未激活虚线，和当前分支共用 session 颜色", async () => {
@@ -420,7 +743,7 @@ describe("layoutProjectChatGraph", () => {
     );
     const layout = layoutProjectChatGraph({ ...view, nodes: parentBehind, currentSessionId: "s1" });
     const root = layout.curves.find((curve) => curve.id === "s1:u1")!;
-    const child = layout.curves.find((curve) => curve.id === "s2:u1")!;
+    const child = layout.curves.find((curve) => curve.id === "s2:u5")!;
     expect(root.segments.map((segment) => segment.active)).toEqual([true, true, false, false]);
     expect(child.segments.every((segment) => segment.active)).toBe(true);
   });
@@ -430,19 +753,19 @@ describe("layoutProjectChatGraph", () => {
     const layout = layoutProjectChatGraph({ ...view, currentSessionId: "s1" }, new Set(["s1:u2"]));
     expect(layout.nodes.map((node) => node.nodeKey)).toEqual(["s1:u1", "s1:u2"]);
     expect(layout.nodes[1]?.collapsed).toBe(true);
-    expect(layout.nodes[1]?.hidden).toBe(4);
+    expect(layout.nodes[1]?.hidden).toBe(2);
     expect(layout.nodes[1]?.branches).toBe(2);
     expect(layout.curves).toHaveLength(1);
     expect(layout.curves[0]?.nodeKeys).toEqual(["s1:u1", "s1:u2"]);
     expect(layout.curves[0]?.ticks).toHaveLength(2);
     expect(layout.visible).toBe(2);
-    expect(layout.total).toBe(6);
-    expect(layoutProjectChatGraph(view).nodes).toHaveLength(6);
+    expect(layout.total).toBe(4);
+    expect(layoutProjectChatGraph(view).nodes).toHaveLength(4);
   });
 
   it("只有一条子分支的节点收起无效", async () => {
     const layout = layoutProjectChatGraph(await userGraph(), new Set(["s1:u1"]));
-    expect(layout.visible).toBe(6);
+    expect(layout.visible).toBe(4);
     expect(layout.nodes[0]?.collapsed).toBe(false);
   });
 
@@ -486,6 +809,22 @@ describe("layoutProjectChatGraph", () => {
 });
 
 describe("project graph curve geometry", () => {
+  it("拖拽偏移实时夹紧：起点不出留白、终点高度不越 lane、长度不小于自动布局最小跨度", () => {
+    const curve = { nodeKeys: ["a", "b", "c"], lane: 2, p0: { x: 100, y: 300 }, parentCurveId: null };
+    const clamped = clampCurveAdjustment(curve, {
+      startDx: -500,
+      startDy: -500,
+      endDx: -500,
+      endDy: 500,
+    });
+    expect(clamped.startDx).toBe(-projectGraphPad);
+    expect(clamped.startDy).toBe(-2 * projectGraphLaneHeight);
+    expect(clamped.endDy).toBeCloseTo(projectGraphLaneHeight * 0.45, 6);
+    // 被抬到只让曲线缩到最小跨度，而不是 -500 的死区。
+    expect(clamped.endDx).toBeGreaterThan(-500);
+    expect(clamped.endDx).toBeGreaterThan(0);
+  });
+
   it("分叉几何：60° 斜线、圆弧倒角，切点后接水平段", () => {
     const geometry = buildProjectGraphCurveGeometry({ x: 0, y: 0 }, { x: 200, y: 100 });
     expect(geometry.tangentX).toBeGreaterThan(0);

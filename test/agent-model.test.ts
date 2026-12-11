@@ -76,6 +76,7 @@ describe("子代理面板的操作规则", () => {
     expect(dotStatus("pending")).toBe("running");
     expect(dotStatus("failed")).toBe("failed");
     expect(dotStatus("aborted")).toBe("aborted");
+    expect(dotStatus("parked")).toBe("parked");
     expect(dotStatus("done")).toBe("completed");
     expect(agentElapsed(agent("A", "done", { took: 5000, age: 1 }))).toBe(5000);
     expect(agentElapsed(agent("A", "running", { age: 1200 }))).toBe(1200);

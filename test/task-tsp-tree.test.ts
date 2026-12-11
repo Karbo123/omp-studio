@@ -9,6 +9,10 @@ import type { ProjectId, StudioSettings, TaskId, TaskState } from "../src/shared
 import { TaskPool } from "../src/main/tasks/task-pool.ts";
 import { TaskRegistry, type TaskRecord } from "../src/main/tasks/task-registry.ts";
 import { buildTspArgs } from "../src/main/omp/launch-args.ts";
+import { parseSessionEntries } from "../src/main/tsp/session-tree-file.ts";
+import { TspSessionTree, type TspSessionTreeHost } from "../src/main/tasks/tsp-session-tree.ts";
+import type { TspSession } from "../src/main/tsp/tsp-session.ts";
+import type { TspTreePicker } from "../src/shared/tsp/session-tree.ts";
 
 const root = path.resolve(import.meta.dirname, "..");
 const fakeTsp = path.join(root, "test", "fake-omp", "fake-tsp-omp.ts");
@@ -107,13 +111,16 @@ async function harness(): Promise<Harness> {
             forkSessionFile: record.forkFrom ?? null,
           }),
         });
+        // 真 omp 报的是它自己打开的会话文件：--resume 的那个（分叉出来的新文件也是它），
+        // 没有会话文件的任务才用夹具里的固定路径模拟"omp 新建了一个文件"。
+        const reported = record.sessionFile ?? sessionFile.current;
         return {
           command: process.execPath,
           args: [fakeTsp, fixture.current, "--speed=100", `--log=${log}`],
           cwd: record.worktreePath ?? project.path,
           env: {
             ...process.env,
-            ...(sessionFile.current !== null && { FAKE_TSP_SESSION_FILE: sessionFile.current }),
+            ...(reported !== null && { FAKE_TSP_SESSION_FILE: reported }),
             ...env.current,
           },
         };
@@ -163,6 +170,19 @@ async function taskWithSession(h: Harness, session = "linear"): Promise<{ id: Ta
   const file = path.join(scratch, `agent-${counter}`, "sessions", "--e2e--", "2026-10-21T18-14-31-448Z_linear.jsonl");
   await mkdir(path.dirname(file), { recursive: true });
   await copyFile(path.join(root, "fixtures", "omp-session", `${session}.jsonl`), file);
+  h.sessionFile.current = file;
+  const created = await h.pool.createTask({ projectId: h.projectId });
+  await until(() => h.states.findLast((s) => s.id === created.id && s.status === "idle"), "the task to be idle");
+  await until(() => h.registry.findTask(created.id)?.sessionFile === file, "the session file to be recorded");
+  return { id: created.id, file };
+}
+
+/** 同 taskWithSession，但会话文件内容由测试直接给（工具调用链等 omp 录制里没有的形状）。 */
+async function taskWithSessionText(h: Harness, text: string): Promise<{ id: TaskId; file: string }> {
+  counter += 1;
+  const file = path.join(scratch, `agent-${counter}`, "sessions", "--e2e--", "2026-12-11T00-00-00-000Z_tool.jsonl");
+  await mkdir(path.dirname(file), { recursive: true });
+  await writeFile(file, `${text}\n`);
   h.sessionFile.current = file;
   const created = await h.pool.createTask({ projectId: h.projectId });
   await until(() => h.states.findLast((s) => s.id === created.id && s.status === "idle"), "the task to be idle");
@@ -237,6 +257,91 @@ describe("branchTask（TSP：驱动 omp 自己的 /tree）", () => {
     const h = await harness();
     const { id } = await taskWithSession(h);
     await expect(h.pool.branchTask(id, "nope")).rejects.toThrow(/not in this session/);
+    expect(received(h.log)).toEqual([]);
+  }, 60_000);
+});
+
+describe("工具调用链：User → Assistant(toolCall) → toolResult → Assistant(text)", () => {
+  const TOOL_TEXT = "Reply with exactly: BETA. No tools.";
+  const sessionText = (): string =>
+    [
+      {
+        type: "session",
+        version: 3,
+        id: "01a27000-0000-7000-8000-000000000000",
+        timestamp: "2026-12-11T00:00:00.000Z",
+        cwd: projectDir,
+      },
+      {
+        type: "model_change",
+        id: "m1",
+        parentId: null,
+        timestamp: "2026-12-11T00:00:00.000Z",
+        model: "deepseek/deepseek-v4-flash",
+      },
+      {
+        type: "message",
+        id: BETA,
+        parentId: "m1",
+        timestamp: "2026-12-11T00:00:01.000Z",
+        message: { role: "user", content: [{ type: "text", text: TOOL_TEXT }] },
+      },
+      {
+        type: "message",
+        id: "tc1",
+        parentId: BETA,
+        timestamp: "2026-12-11T00:00:02.000Z",
+        message: { role: "assistant", content: [{ type: "toolCall", id: "call-1", name: "read", arguments: {} }] },
+      },
+      {
+        type: "message",
+        id: "tr1",
+        parentId: "tc1",
+        timestamp: "2026-12-11T00:00:03.000Z",
+        message: { role: "toolResult", content: [{ type: "toolResult", toolCallId: "call-1", content: [] }] },
+      },
+      {
+        type: "message",
+        id: "at1",
+        parentId: "tr1",
+        timestamp: "2026-12-11T00:00:04.000Z",
+        message: { role: "assistant", content: [{ type: "text", text: "done" }] },
+      },
+    ]
+      .map((row) => JSON.stringify(row))
+      .join("\n");
+
+  it("before-entry 停在整轮回答之前的用户消息上，不把工具调用 / 工具结果留在新文件末尾", async () => {
+    const h = await harness();
+    const { id } = await taskWithSessionText(h, sessionText());
+    const { task } = await h.pool.forkTask(id, "at1", "before-entry");
+    const newFile = h.registry.findTask(task.id)?.sessionFile ?? "";
+    expect(parseSessionEntries(readFileSync(newFile, "utf8")).map((entry) => entry.id)).toEqual(["m1", BETA]);
+  }, 60_000);
+
+  it("at-entry 仍保留整轮回答；不存在的条目在 at-entry / before-entry 都拒绝", async () => {
+    const h = await harness();
+    const { id } = await taskWithSessionText(h, sessionText());
+    const included = await h.pool.forkTask(id, "at1", "at-entry");
+    const includedFile = h.registry.findTask(included.task.id)?.sessionFile ?? "";
+    expect(parseSessionEntries(readFileSync(includedFile, "utf8")).map((entry) => entry.id)).toEqual([
+      "m1",
+      BETA,
+      "tc1",
+      "tr1",
+      "at1",
+    ]);
+    const before = h.registry.listTasks().length;
+    await expect(h.pool.forkTask(id, "nope", "at-entry")).rejects.toThrow(/not in this session/);
+    await expect(h.pool.forkTask(id, "nope", "before-entry")).rejects.toThrow(/not in this session/);
+    expect(h.registry.listTasks()).toHaveLength(before);
+  }, 60_000);
+
+  it("AI Output 只接受 include=true（不含回答要操作 User 节点）；User 节点 include=true 直接拒绝", async () => {
+    const h = await harness();
+    const { id } = await taskWithSessionText(h, sessionText());
+    await expect(h.pool.branchTask(id, BETA, false, true)).rejects.toThrow(/include=false/);
+    await expect(h.pool.branchTask(id, "at1", false, false)).rejects.toThrow(/include=true/);
     expect(received(h.log)).toEqual([]);
   }, 60_000);
 });
@@ -331,41 +436,153 @@ describe("回溯时的摘要提示、摘要、压缩过的会话（omp 18.12.5 �
   }, 60_000);
 });
 
-describe("forkTask（TSP：omp --fork 起新任务，再在新进程里回溯）", () => {
-  it("新任务记 forkFrom 并用 --fork=<原会话文件> 起；回溯后返回文字；新任务同项目；原任务不动", async () => {
+describe("rewindAt：AI Output 的 include 约束与已有叶子覆盖", () => {
+  let treeCase = 0;
+
+  /** 只验证 TspSessionTree 的决策：/tree 的文档等待用预设回复，不启动 omp。 */
+  function harness(file: string) {
+    const events: Record<string, unknown>[] = [];
+    const picker: TspTreePicker = {
+      sf: "s:1",
+      id: "s.^picker",
+      items: ["u1", "a1"],
+      current: ["a1"],
+      actions: [],
+      tabs: [],
+    };
+    const replies: unknown[] = [picker, "closed", true, picker, "closed", true];
+    const session = {
+      sendEvent: (event: Record<string, unknown>) => events.push(event),
+      sendKeys: () => undefined,
+      document: {},
+    } as unknown as TspSession;
+    const host: TspSessionTreeHost = {
+      sessionFile: () => file,
+      assertTurnFinished: () => undefined,
+      start: async () => undefined,
+      session: () => session,
+      liveSession: () => session,
+      awaitComposer: async () => ({ sf: "s:1", id: "input" }),
+      awaitDocument: async <T>(_check: unknown, _timeoutMs: number, _timeoutMessage: string): Promise<T> =>
+        replies.shift() as T,
+      exclusive: (job) => job(),
+      takeEditorText: async () => null,
+    };
+    return { tree: new TspSessionTree(host), events };
+  }
+
+  async function sessionFile(): Promise<string> {
+    treeCase += 1;
+    const file = path.join(scratch, `rewind-ai-${treeCase}.jsonl`);
+    const timestamp = "2026-12-11T00:00:00.000Z";
+    await writeFile(
+      file,
+      [
+        { type: "session", version: 3, id: `tree-${treeCase}`, timestamp, cwd: projectDir },
+        {
+          type: "message",
+          id: "u1",
+          parentId: null,
+          timestamp,
+          message: { role: "user", content: [{ type: "text", text: "hello" }] },
+        },
+        {
+          type: "message",
+          id: "a1",
+          parentId: "u1",
+          timestamp,
+          message: { role: "assistant", content: [{ type: "text", text: "hi" }] },
+        },
+      ]
+        .map((row) => JSON.stringify(row))
+        .join("\n") + "\n",
+    );
+    return file;
+  }
+
+  it("AI Output 传 include=false 直接拒绝，不发 /tree", async () => {
+    const h = harness(await sessionFile());
+    await expect(h.tree.rewindAt("a1", false)).rejects.toThrow(/include=true/);
+    expect(h.events).toEqual([]);
+  });
+
+  it("先回溯到旧节点留下 leafOverride，再点回文件末尾的回答必须真的移动叶子", async () => {
+    const h = harness(await sessionFile());
+    await h.tree.rewindAt("u1", false);
+    expect(h.tree.leafOverrideForFile()).not.toBeNull();
+    await h.tree.rewindAt("a1", true);
+    // 两次都发了 /tree 并 activate（不是被 atFileLeaf 静默跳过）。
+    expect(h.events.filter((event) => event["ev"] === "send")).toHaveLength(2);
+    expect(h.events.filter((event) => event["ev"] === "activate")).toHaveLength(2);
+    // 回到文件末尾后不再需要页内覆盖。
+    expect(h.tree.leafOverrideForFile()).toBeNull();
+  });
+});
+
+describe("forkTask（TSP：裁剪出新会话文件，用 --resume 起新任务）", () => {
+  it("新任务用 --resume=<裁剪后的新文件> 起；返回原文；原文件一个字节没变；不发 /tree", async () => {
     const h = await harness();
     const { id, file } = await taskWithSession(h);
+    const original = readFileSync(file, "utf8");
     const result = await h.pool.forkTask(id, BETA, "before-user");
     expect(result.text).toBe("Reply with exactly: BETA. No tools.");
     expect(result.task.id).not.toBe(id);
     expect(result.task).toMatchObject({ projectId: h.projectId });
 
-    const forkLaunch = h.launches.find((launch) => launch.taskId === result.task.id);
-    expect(forkLaunch).toMatchObject({ sessionFile: null, forkFrom: file, args: [`--fork=${file}`] });
-    // 原任务只启动过一次、没有被动过（没有往它的进程里发过 /tree：log 里的 /tree 只来自新进程）。
+    const forked = h.registry.findTask(result.task.id);
+    const newFile = forked?.sessionFile ?? null;
+    expect(newFile).not.toBeNull();
+    expect(newFile).not.toBe(file);
+    // 和原父文件同目录、同 omp 命名；任务记录直接指着它，不再有 forkFrom。
+    expect(path.dirname(newFile as string)).toBe(path.dirname(file));
+    expect(path.basename(newFile as string)).toMatch(
+      /^\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-\d{3}Z_[0-9a-f-]{36}\.jsonl$/,
+    );
+    expect(forked?.forkFrom ?? null).toBeNull();
+    expect(h.launches.find((launch) => launch.taskId === result.task.id)).toMatchObject({
+      sessionFile: newFile,
+      forkFrom: null,
+      args: [`--resume=${newFile}`],
+    });
+    // 原会话文件一个字节没变。
+    expect(readFileSync(file, "utf8")).toBe(original);
+    // 新文件只到 BETA 之前：ALPHA 那一轮和它的回答，加上链上的 custom 条目。
+    expect(parseSessionEntries(readFileSync(newFile as string, "utf8")).map((entry) => entry.id)).toEqual([
+      "c98d384e",
+      "7013a55d",
+      "beac8e08",
+      "0ac1f5b8",
+      "42095935",
+      "a6b4e493",
+    ]);
+    expect(JSON.parse(readFileSync(newFile as string, "utf8").split("\n")[1] as string)).toMatchObject({
+      parentSession: file,
+      branchOf: "01a15fac-0518-70e8-83a4-c77fcf32657b",
+      forkedAt: "a6b4e493",
+    });
+    // 原任务只启动过一次、没有被动过：新进程什么都不收（不再发 /tree）。
     expect(h.launches.filter((launch) => launch.taskId === id)).toHaveLength(1);
-    expect(received(h.log).filter((event) => event["ev"] === "send")).toHaveLength(1);
+    expect(received(h.log)).toEqual([]);
     expect(h.registry.findTask(id)?.sessionFile).toBe(file);
   }, 60_000);
 
-  it("不带条目（null）= 当前分支最后一条用户消息；新文件落盘后记进 sessionFile 并清掉 forkFrom，之后恢复用 --resume", async () => {
+  it("不带条目（null）= 当前分支最后一条用户消息", async () => {
     const h = await harness();
-    const { id, file } = await taskWithSession(h);
-    // 真实 omp `--fork` 建出自己的新会话文件并报告它；假 omp 报 FAKE_TSP_SESSION_FILE，所以换成一份副本（一个会话文件只挂在一个任务上）。
-    const forked = path.join(path.dirname(file), "2026-10-21T18-20-00-000Z_forked.jsonl");
-    await copyFile(file, forked);
-    h.sessionFile.current = forked;
+    const { id } = await taskWithSession(h);
     const { task, text } = await h.pool.forkTask(id, null, "before-user");
     expect(text).toBe("Reply with exactly: BETA. No tools.");
-    await until(() => h.registry.findTask(task.id)?.sessionFile === forked, "the forked task's session file");
-    expect(h.registry.findTask(task.id)?.forkFrom ?? null).toBeNull();
-    expect(h.registry.findTask(id)?.sessionFile).toBe(file);
-    expect(buildTspArgs({ cwd: projectDir, resumeSessionFile: forked, forkSessionFile: null })).toEqual([
-      `--resume=${forked}`,
+    const newFile = h.registry.findTask(task.id)?.sessionFile ?? "";
+    expect(parseSessionEntries(readFileSync(newFile, "utf8")).map((entry) => entry.id)).toEqual([
+      "c98d384e",
+      "7013a55d",
+      "beac8e08",
+      "0ac1f5b8",
+      "42095935",
+      "a6b4e493",
     ]);
   }, 60_000);
 
-  it("没有会话文件、或指的不是用户消息时拒绝，不建任务", async () => {
+  it("没有会话文件、指的不是用户消息、或 User 消息走 at-entry 时拒绝，不建任务", async () => {
     const h = await harness();
     h.sessionFile.current = null;
     const blank = await h.pool.createTask({ projectId: h.projectId });
@@ -375,47 +592,70 @@ describe("forkTask（TSP：omp --fork 起新任务，再在新进程里回溯）
     const before = h.registry.listTasks().length;
     await expect(h.pool.forkTask(id, "b05cb500", "before-user")).rejects.toThrow(/not a user message/);
     await expect(h.pool.forkTask(id, "b05cb500", "after-answer")).rejects.toThrow(/not a user message/);
+    // User 消息只能 before-user：at-entry 会落到它的回答上，把 AI 回答带进新会话。
+    await expect(h.pool.forkTask(id, BETA, "at-entry")).rejects.toThrow(/before-user/);
     expect(h.registry.listTasks()).toHaveLength(before);
   }, 60_000);
 });
 
-describe("forkTask after-answer（回答上的“从这里分叉”：到这条回答为止，输入框空着）", () => {
-  const ALPHA_ANSWER = "42095935";
-
-  it("当前分支最后一条回答：--fork 后叶子已经在它上面，新进程什么都不收；返回空文字", async () => {
+describe("forkTask after-answer / AI Output（到这条回答为止、停在它之前）", () => {
+  it("当前分支最后一条回答：新文件保留整条链（废弃尾段不在链上），返回空文字", async () => {
     const h = await harness();
-    const { id, file } = await taskWithSession(h);
+    const { id } = await taskWithSession(h);
     const result = await h.pool.forkTask(id, BETA, "after-answer");
     expect(result.text).toBe("");
     expect(result.task.id).not.toBe(id);
+    const newFile = h.registry.findTask(result.task.id)?.sessionFile ?? "";
     expect(h.launches.find((launch) => launch.taskId === result.task.id)).toMatchObject({
-      forkFrom: file,
-      args: [`--fork=${file}`],
+      args: [`--resume=${newFile}`],
     });
+    // d28e91a6（回答之后的 custom 条目）不在这条链上：新会话里没有它的任何痕迹。
+    expect(parseSessionEntries(readFileSync(newFile, "utf8")).map((entry) => entry.id)).toEqual([
+      "c98d384e",
+      "7013a55d",
+      "beac8e08",
+      "0ac1f5b8",
+      "42095935",
+      "a6b4e493",
+      "b772c2f5",
+      "b05cb500",
+    ]);
     expect(received(h.log)).toEqual([]);
-    // null = 当前分支最后一条用户消息，同样不用移动。
     expect((await h.pool.forkTask(id, null, "after-answer")).text).toBe("");
-    expect(received(h.log)).toEqual([]);
   }, 60_000);
 
-  it("更早的回答：新进程里 /tree → activate 那条助手消息（omp 不预填输入框，所以不发 edit）；返回空文字", async () => {
+  it("更早的回答：新任务的会话树里只剩到这条回答为止的两个节点", async () => {
     const h = await harness();
     const { id } = await taskWithSession(h);
-    // 新进程回放 session-tree-answer：和 session-tree 同一份录制，activate 的是 ALPHA 的回答、输入框没有预填（omp 18.18.2 实测的行为）。
-    h.fixture.current = "session-tree-answer";
     const result = await h.pool.forkTask(id, ALPHA, "after-answer");
     expect(result.text).toBe("");
-    expect(received(h.log)).toEqual([
-      { ev: "send", sf: "s:1", id: "j.line/input", text: "/tree" },
-      { ev: "activate", sf: "s:1", id: "s.^picker", item: ALPHA_ANSWER },
-    ]);
-    // 新任务里叶子停在 ALPHA 的回答：ALPHA 的回答是当前，BETA 在别的分支。
+    expect(received(h.log)).toEqual([]);
     const { nodes } = await h.pool.getSessionTree(result.task.id);
-    expect(
-      nodes.filter((node) => node.kind === "user").map((node) => [node.entryId, node.onCurrentBranch, node.current]),
-    ).toEqual([
-      [ALPHA, true, false],
-      [BETA, false, false],
+    expect(nodes.map((node) => [node.entryId, node.kind, node.current])).toEqual([
+      [ALPHA, "user", false],
+      ["42095935", "assistant", true],
+    ]);
+  }, 60_000);
+
+  it("AI Output 节点：at-entry 留到这条回答，before-entry 停在它之前（firstEntryId 的父条目）", async () => {
+    const h = await harness();
+    const { id } = await taskWithSession(h);
+    const included = await h.pool.forkTask(id, "42095935", "at-entry");
+    const includedFile = h.registry.findTask(included.task.id)?.sessionFile ?? "";
+    expect(parseSessionEntries(readFileSync(includedFile, "utf8")).map((entry) => entry.id)).toEqual([
+      "c98d384e",
+      "7013a55d",
+      "beac8e08",
+      "0ac1f5b8",
+      "42095935",
+    ]);
+    const excluded = await h.pool.forkTask(id, "42095935", "before-entry");
+    const excludedFile = h.registry.findTask(excluded.task.id)?.sessionFile ?? "";
+    expect(parseSessionEntries(readFileSync(excludedFile, "utf8")).map((entry) => entry.id)).toEqual([
+      "c98d384e",
+      "7013a55d",
+      "beac8e08",
+      "0ac1f5b8",
     ]);
   }, 60_000);
 

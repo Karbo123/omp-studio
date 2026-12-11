@@ -41,7 +41,10 @@ interface BuiltSession {
   rawById: Map<string, Record<string, unknown>>;
   /** 条目 id → 子条目 id；判断一轮有没有助手回复。 */
   childrenByParent: Map<string, string[]>;
-  userIds: Set<string>;
+  /** 树里能画成图节点的条目（user / 合并后的 AI Output），先序；跨会话去重和找父节点都靠它。 */
+  displayedById: Map<string, SessionTreeNode>;
+  /** 树节点 entryId → 最近的可画祖先 entryId（跳过压缩点 / 分支摘要）。 */
+  parentById: Map<string, string | null>;
 }
 
 const sessionStartPattern = /(\d{4}-\d{2}-\d{2})T(\d{2})-(\d{2})-(\d{2})-(\d{3})Z/;
@@ -143,6 +146,11 @@ export async function buildProjectChatGraph(
           else children.push(entry.id);
         }
       }
+      const displayed = tree.filter((node) => node.kind === "user" || node.kind === "assistant");
+      const displayedById = new Map<string, SessionTreeNode>();
+      for (const node of displayed) {
+        for (const entryId of node.entryIds ?? [node.entryId]) displayedById.set(entryId, node);
+      }
       return {
         session,
         parent: null,
@@ -152,7 +160,8 @@ export async function buildProjectChatGraph(
         users,
         rawById,
         childrenByParent,
-        userIds: new Set(users.map((node) => node.entryId)),
+        displayedById,
+        parentById: new Map(tree.map((node) => [node.entryId, node.parent] as const)),
       };
     } catch {
       skippedSessions += 1;
@@ -170,27 +179,143 @@ export async function buildProjectChatGraph(
     session.parent = found === session ? null : found;
   }
 
-  /** 子会话第一轮连到父会话的哪个用户节点：父会话文件路径（回溯出的新文件）优先用两份文件共有的最后一条用户消息。 */
-  const forkSource = (session: BuiltSession): string | null => {
+  /** 一个会话里要画的节点：entryId → 同会话父条目 / 跨会话锚点（真正画出锚点的那个祖先会话 + 条目 id）。 */
+  interface PlannedNode {
+    parentEntryId: string | null;
+    crossSession: { sessionId: string; entryId: string } | null;
+  }
+
+  const plans = new Map<BuiltSession, Map<string, PlannedNode>>();
+
+  /**
+   * 会话要画哪些节点。`omp --fork` 整份复制父会话文件，子会话里和父会话重名的条目是复制来的共享前缀，
+   * 一律不画：只画它自己新产生的消息，挂到父会话里真实的分叉点上。这样即使面对没裁剪过的旧 fork 文件，
+   * 图上也不会重复画 A→K 前缀，更不会把继承来的废弃分支（C→N）当成子会话自己的分支。
+   */
+  const planOf = (session: BuiltSession): Map<string, PlannedNode> => {
+    const cached = plans.get(session);
+    if (cached !== undefined) return cached;
+    const plan = new Map<string, PlannedNode>();
+    // 先放进缓存：父链不该有环，但会话头互相指认的坏数据不能把这里挂死。
+    plans.set(session, plan);
+    const drawable = [...new Set(session.displayedById.values())];
     const parent = session.parent;
-    if (parent === null) return null;
-    const source = session.session.parent;
-    if (source !== null && (source.includes("/") || source.includes("\\") || source.endsWith(".jsonl"))) {
-      // 回溯出的新文件只保留到分叉点，但之后可能又长出新消息：从后往前找第一条仍出现在父会话里的用户消息。
-      for (let index = session.users.length - 1; index >= 0; index -= 1) {
-        const entry = session.users[index];
-        if (entry !== undefined && parent.userIds.has(entry.entryId)) return entry.entryId;
+    const parentDisplay = parent?.displayedById ?? null;
+    const parentPlan = parent === null ? null : planOf(parent);
+
+    /** 最近的可画祖先：同会话里继续画它，还是挂到某个祖先会话已经画出来的节点上。 */
+    const parentLinkOf = (node: SessionTreeNode): PlannedNode => {
+      let current = node.parent;
+      const seen = new Set<string>();
+      while (current !== null && !seen.has(current)) {
+        seen.add(current);
+        const listed = session.displayedById.get(current);
+        if (listed === undefined) {
+          current = session.parentById.get(current) ?? null;
+          continue;
+        }
+        // 合并 AI 节点的 entryId 是这一轮最后一条助手消息；中间条目的 parent 也要落到同一个图节点上。
+        const canonical = listed.entryId;
+        if (parentDisplay === null || !parentDisplay.has(current)) {
+          return { parentEntryId: canonical, crossSession: null };
+        }
+        // 父会话也画了它才算锚点；父会话自己把它当共享前缀去掉了，就到更上面的会话里找真正画它的那个
+        // （三级及以上分叉 S1 → S2 → S3：S3 从 S2 去重掉的 S1 节点分叉）。
+        const owner = parent === null ? null : findAncestorOwner(parent, canonical);
+        if (owner !== null) {
+          return {
+            parentEntryId: null,
+            crossSession: { sessionId: owner.session.id, entryId: owner.entryId },
+          };
+        }
+        current = listed.parent;
+      }
+      return { parentEntryId: null, crossSession: null };
+    };
+
+    /** 两份文件没有任何共同条目（手造夹具 / 重放的会话）时，按时间挑父会话最后一个已画的用户消息当锚点。 */
+    const timeAnchor = (): string | null => {
+      if (parent === null || parentPlan === null) return null;
+      const cutoff = session.startedAt;
+      let best: string | null = null;
+      for (const node of parent.users) {
+        if (!parentPlan.has(node.entryId)) continue;
+        const time = timestampOf(parent.rawById.get(node.entryId));
+        if (cutoff !== null && time !== null && time > cutoff) continue;
+        best = node.entryId;
+      }
+      if (best !== null) return best;
+      for (let index = parent.users.length - 1; index >= 0; index -= 1) {
+        const node = parent.users[index];
+        if (node !== undefined && parentPlan.has(node.entryId)) return node.entryId;
+      }
+      return null;
+    };
+
+    if (parent === null || parentDisplay === null) {
+      for (const node of drawable) plan.set(node.entryId, parentLinkOf(node));
+      return plan;
+    }
+
+    // 复制来的共享前缀（父会话里同名的条目）不画；剩下的才是子会话自己新产生的消息。
+    const own = drawable.filter((node) => !parentDisplay.has(node.entryId));
+    if (own.length === 0) {
+      // 刚 fork 出来还没发新消息：只画当前分支最后一条当锚点，不复制整段前缀。
+      const leaf = drawable.findLast((node) => node.onCurrentBranch) ?? drawable.at(-1);
+      if (leaf !== undefined) {
+        // 这条消息本身在某个祖先会话里画着，就直接挂到它自己；否则按时间挑父会话的落点。
+        const owner = findAncestorOwner(parent, leaf.entryId);
+        if (owner !== null) {
+          plan.set(leaf.entryId, {
+            parentEntryId: null,
+            crossSession: { sessionId: owner.session.id, entryId: owner.entryId },
+          });
+        } else {
+          const anchor = timeAnchor();
+          if (anchor !== null) {
+            plan.set(leaf.entryId, {
+              parentEntryId: null,
+              crossSession: { sessionId: parent.session.id, entryId: anchor },
+            });
+          }
+        }
+      }
+      return plan;
+    }
+    for (const node of own) plan.set(node.entryId, parentLinkOf(node));
+    if (![...plan.values()].some((link) => link.crossSession !== null)) {
+      // 和父会话没有共同条目：首条用户消息按时间挂到父会话的分叉点上，其余保持同会话父子链。
+      const anchor = timeAnchor();
+      const first = own.find((node) => node.kind === "user") ?? own[0];
+      if (anchor !== null && first !== undefined) {
+        plan.set(first.entryId, {
+          parentEntryId: null,
+          crossSession: { sessionId: parent.session.id, entryId: anchor },
+        });
       }
     }
-    const cutoff = session.startedAt;
-    let fallback: string | null = null;
-    for (const node of parent.users) {
-      const time = timestampOf(parent.rawById.get(node.entryId));
-      if (cutoff !== null && time !== null && time > cutoff) continue;
-      fallback = node.entryId;
-    }
-    return fallback ?? parent.users.at(-1)?.entryId ?? null;
+    return plan;
   };
+
+  /**
+   * `entryId` 实际画在哪个祖先会话里：直接父会话可能把它当共享前缀去重掉了（三级分叉 S1 → S2 → S3），
+   * 再往上的会话才是它真正的宿主。整条祖先链都没画它时返回 null。
+   */
+  function findAncestorOwner(
+    start: BuiltSession,
+    entryId: string,
+  ): { session: BuiltSession["session"]; entryId: string } | null {
+    const seen = new Set<BuiltSession>();
+    let ancestor: BuiltSession | null = start;
+    while (ancestor !== null && !seen.has(ancestor)) {
+      seen.add(ancestor);
+      // 合并 AI Output 的中间条目在展示层归到最后一条助手消息；祖先计划里也只有那个 id。
+      const canonical = ancestor.displayedById.get(entryId)?.entryId ?? entryId;
+      if (planOf(ancestor).has(canonical)) return { session: ancestor.session, entryId: canonical };
+      ancestor = ancestor.parent;
+    }
+    return null;
+  }
 
   const sessions: ProjectChatGraphSession[] = [];
   const nodes: ProjectChatGraphNode[] = [];
@@ -205,7 +330,6 @@ export async function buildProjectChatGraph(
   };
 
   for (const entry of withNodes) {
-    const crossFrom = forkSource(entry);
     sessions.push({
       id: entry.session.id,
       taskId: entry.taskId,
@@ -216,50 +340,38 @@ export async function buildProjectChatGraph(
       modifiedAt: entry.session.modifiedAt,
       startedAt: entry.startedAt,
       parentId: entry.parent?.session.id ?? null,
+      ...(deps.leafOverrides?.get(pathKey(entry.session.file))?.leafId === null ? { rewoundToRoot: true } : {}),
       lastTurn: entry.session.lastTurn,
     });
-    const firstUser = entry.users[0];
-    const displayedById = new Map(
-      entry.tree
-        .filter((node) => node.kind === "user" || node.kind === "assistant")
-        .map((node) => [node.entryId, node] as const),
-    );
-    // 往上找"最近的可画祖先"要按父链走很多步；建一次父表，别每步都线性扫整棵树。
-    const parentById = new Map(entry.tree.map((node) => [node.entryId, node.parent] as const));
-    for (const message of entry.tree) {
-      if (message.kind !== "user" && message.kind !== "assistant") continue;
+    for (const [entryId, link] of planOf(entry)) {
+      const message = entry.displayedById.get(entryId);
+      if (message === undefined || (message.kind !== "user" && message.kind !== "assistant")) continue;
+      const key = nodeKey(entry.session.id, entryId);
       // 压缩点 / 摘要不是图节点；边接到最近的可画祖先，避免布局引用不存在的 nodeKey。
-      let parentEntryId = message.parent;
-      while (parentEntryId !== null) {
-        const parent = displayedById.get(parentEntryId);
-        if (parent !== undefined) break;
-        parentEntryId = parentById.get(parentEntryId) ?? null;
+      if (link.parentEntryId !== null) {
+        addEdge(nodeKey(entry.session.id, link.parentEntryId), key, false);
+      } else if (link.crossSession !== null) {
+        addEdge(nodeKey(link.crossSession.sessionId, link.crossSession.entryId), key, true);
       }
-      const key = nodeKey(entry.session.id, message.entryId);
-      if (parentEntryId !== null) addEdge(nodeKey(entry.session.id, parentEntryId), key, false);
       nodes.push({
         nodeKey: key,
         sessionId: entry.session.id,
         taskId: entry.taskId,
-        entryId: message.entryId,
+        entryId,
         kind: message.kind,
-        timestamp: timestampOf(entry.rawById.get(message.entryId)),
+        timestamp: timestampOf(entry.rawById.get(entryId)),
         text: message.text,
         ...(message.fullText === undefined ? {} : { fullText: message.fullText }),
         ...(message.firstEntryId === undefined ? {} : { firstEntryId: message.firstEntryId }),
         ...(message.lastEntryId === undefined ? {} : { lastEntryId: message.lastEntryId }),
         label: message.label ?? null,
-        parentEntryId,
-        crossSessionFrom: crossFrom !== null && message.kind === "user" && message === firstUser ? crossFrom : null,
+        parentEntryId: link.parentEntryId,
+        crossSessionFrom: link.crossSession?.entryId ?? null,
         onCurrentBranch: message.onCurrentBranch,
         current: message.current,
-        hasReply:
-          message.kind === "assistant" || hasAssistantReply(message.entryId, entry.childrenByParent, entry.rawById),
+        hasReply: message.kind === "assistant" || hasAssistantReply(entryId, entry.childrenByParent, entry.rawById),
         lastTurn: entry.session.lastTurn,
       });
-    }
-    if (crossFrom !== null && entry.parent !== null && firstUser !== undefined) {
-      addEdge(nodeKey(entry.parent.session.id, crossFrom), nodeKey(entry.session.id, firstUser.entryId), true);
     }
   }
 

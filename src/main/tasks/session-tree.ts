@@ -18,8 +18,9 @@ interface ListedNode {
   fullText?: string;
   firstEntryId?: string;
   lastEntryId?: string;
+  /** 合并 AI Output 覆盖的所有会话条目（助手消息、工具调用 / 结果）；活跃态和跨会话对齐都看它。 */
+  entryIds?: string[];
   tokensBefore?: number;
-  label?: string;
   parent: number;
   children: number[];
 }
@@ -130,9 +131,28 @@ function displayOf(
   return null;
 }
 
-interface AssistantBucket {
+interface AssistantSegment {
+  /** `listed` 里的下标；后续助手消息 / 工具结果并进来。 */
+  index: number;
   texts: string[];
-  entryIds: string[];
+}
+
+interface LabelRecord {
+  at: number | null;
+  order: number;
+  label: string | null;
+}
+
+/** 同一个目标的标签记录哪个更新：有真实时间戳的优先；同时间（或都没有）时后来出现的赢。 */
+function isNewerLabel(next: LabelRecord, current: LabelRecord | undefined): boolean {
+  if (current === undefined) return true;
+  if (next.at !== null) {
+    if (current.at === null) return true;
+    if (next.at !== current.at) return next.at > current.at;
+  } else if (current.at !== null) {
+    return false;
+  }
+  return next.order >= current.order;
 }
 
 /**
@@ -144,122 +164,104 @@ interface AssistantBucket {
 export function buildSessionTree(tree: readonly unknown[], leafId: string | null): SessionTreeNode[] {
   const parentOf = new Map<string, string | null>();
   const listed: ListedNode[] = [];
-  const labels = new Map<string, { at: number; label: string | null }>();
-  const assistantByUser = new Map<string, AssistantBucket>();
-  const userListedIndex = new Map<string, number>();
+  const labels = new Map<string, LabelRecord>();
+  let labelOrder = 0;
 
-  const stack: { node: RawNode; listedParent: number; ownerUser: string | null }[] = [];
+  interface Frame {
+    node: RawNode;
+    listedParent: number;
+    /** 当前线性路径上正在合并的 AI Output；分叉、用户消息、压缩点之后为 null。 */
+    segment: AssistantSegment | null;
+    /** 这一轮里第一条助手文本之前出现的消息条目（工具调用 / 结果），并进随后创建的 AI Output。 */
+    pending: string[];
+  }
+
+  const stack: Frame[] = [];
   for (let i = tree.length - 1; i >= 0; i--) {
     const root = tree[i];
-    if (isRawNode(root)) stack.push({ node: root, listedParent: -1, ownerUser: null });
+    if (isRawNode(root)) stack.push({ node: root, listedParent: -1, segment: null, pending: [] });
   }
   while (stack.length > 0) {
-    const { node, listedParent, ownerUser } = stack.pop() as {
-      node: RawNode;
-      listedParent: number;
-      ownerUser: string | null;
-    };
+    const { node, listedParent, segment, pending } = stack.pop() as Frame;
     const id = node.entry["id"];
     const parentId = node.entry["parentId"];
     if (typeof id === "string") parentOf.set(id, typeof parentId === "string" ? parentId : null);
     let nextParent = listedParent;
-    let nextOwner = ownerUser;
+    let nextSegment = segment;
+    let nextPending = pending;
     const shown = typeof id === "string" ? displayOf(node.entry) : null;
     if (typeof id === "string" && shown !== null) {
       const index = listed.length;
       listed.push({ entryId: id, ...shown, parent: listedParent, children: [] });
       if (listedParent >= 0) (listed[listedParent] as ListedNode).children.push(index);
       nextParent = index;
-      if (shown.kind === "user") {
-        userListedIndex.set(id, index);
-        nextOwner = id;
-      }
+      // 用户消息、压缩点、分支摘要都结束上一段 AI Output。
+      nextSegment = null;
+      nextPending = [];
     }
-    if (typeof id === "string" && nextOwner !== null) {
-      const answer = assistantEntryText(node.entry);
-      if (answer !== null) {
-        const bucket = assistantByUser.get(nextOwner);
-        if (bucket === undefined) assistantByUser.set(nextOwner, { texts: [answer], entryIds: [id] });
-        else {
-          bucket.texts.push(answer);
-          bucket.entryIds.push(id);
-        }
+    const answer = typeof id === "string" ? assistantEntryText(node.entry) : null;
+    if (typeof id === "string" && answer !== null) {
+      if (nextSegment === null) {
+        const index = listed.length;
+        listed.push({
+          entryId: id,
+          kind: "assistant",
+          text: previewText(answer),
+          fullText: answer,
+          firstEntryId: id,
+          lastEntryId: id,
+          entryIds: [...nextPending, id],
+          parent: listedParent,
+          children: [],
+        });
+        nextParent = index;
+        nextSegment = { index, texts: [answer] };
+      } else {
+        const target = listed[nextSegment.index] as ListedNode;
+        nextSegment.texts.push(answer);
+        const fullText = nextSegment.texts.join("\n\n");
+        target.entryId = id;
+        target.lastEntryId = id;
+        target.text = previewText(fullText);
+        target.fullText = fullText;
+        target.entryIds?.push(id);
+        nextParent = nextSegment.index;
+      }
+      nextPending = [];
+    } else if (typeof id === "string" && shown === null && node.entry["type"] === "message") {
+      if (nextSegment !== null) {
+        // 工具调用 / 工具结果也在这一轮 AI Output 里；活跃态要能看到停在它们上面的叶子。
+        (listed[nextSegment.index] as ListedNode).entryIds?.push(id);
+      } else {
+        nextPending = [...nextPending, id];
       }
     }
     if (node.entry["type"] === "label") {
+      labelOrder += 1;
       const target = node.entry["targetId"];
       const label = node.entry["label"];
       if (typeof target === "string") {
-        const at = typeof node.entry["timestamp"] === "string" ? Date.parse(node.entry["timestamp"]) : Number.NaN;
-        const previous = labels.get(target);
-        const stamp = Number.isNaN(at) ? 0 : at;
-        if (previous === undefined || stamp >= previous.at)
-          labels.set(target, {
-            at: stamp,
-            label: typeof label === "string" && label.trim() !== "" ? label.trim() : null,
-          });
+        const parsed = typeof node.entry["timestamp"] === "string" ? Date.parse(node.entry["timestamp"]) : Number.NaN;
+        const record: LabelRecord = {
+          at: Number.isNaN(parsed) ? null : parsed,
+          order: labelOrder,
+          label: typeof label === "string" && label.trim() !== "" ? label.trim() : null,
+        };
+        if (isNewerLabel(record, labels.get(target))) labels.set(target, record);
       }
     }
+    // 一个节点有多个孩子 = 这里分叉（retry、/tree 回溯出的第二条回答）：每条分支各自一段 AI Output，
+    // 不能把兄弟分支的回答揉进同一个节点。
+    const childSegment = node.children.length > 1 ? null : nextSegment;
+    const childPending = node.children.length > 1 ? [] : nextPending;
     for (let i = node.children.length - 1; i >= 0; i--) {
       const child = node.children[i];
-      if (isRawNode(child)) {
-        stack.push({
-          node: child,
-          listedParent: nextParent,
-          ownerUser: shown?.kind === "user" ? (typeof id === "string" ? id : ownerUser) : nextOwner,
-        });
-      }
+      if (isRawNode(child))
+        stack.push({ node: child, listedParent: nextParent, segment: childSegment, pending: childPending });
     }
   }
 
-  // 每个用户节点后面插入一个合并后的 AI Output。线性对话里它就是 user → AI → user；
-  // 用户有多个分支时 AI Output 成为分叉点，下一层的用户 / 压缩点直接挂在它下面。
-  const aiOldIndex = new Map<number, number>();
-  for (const [userEntryId, userIndex] of userListedIndex) {
-    if (!assistantByUser.has(userEntryId)) continue;
-    aiOldIndex.set(userIndex, userIndex);
-  }
-  const oldToNew = new Map<number, number>();
-  const merged: ListedNode[] = [];
-  const aiNewIndex = new Map<number, number>();
-  for (let oldIndex = 0; oldIndex < listed.length; oldIndex += 1) {
-    const old = listed[oldIndex] as ListedNode;
-    const parentOld = old.parent;
-    let parent = parentOld >= 0 ? (oldToNew.get(parentOld) ?? -1) : -1;
-    if (parentOld >= 0 && aiNewIndex.has(parentOld)) parent = aiNewIndex.get(parentOld) as number;
-    const index = merged.length;
-    oldToNew.set(oldIndex, index);
-    merged.push({ ...old, parent });
-    if (old.kind === "user" && aiOldIndex.has(oldIndex)) {
-      const bucket = assistantByUser.get(old.entryId) as AssistantBucket;
-      const fullText = bucket.texts.join("\n\n");
-      let label: string | null = null;
-      let labelAt = -1;
-      for (const entryId of bucket.entryIds) {
-        const candidate = labels.get(entryId);
-        if (candidate?.label !== null && candidate !== undefined && candidate.at >= labelAt) {
-          label = candidate.label;
-          labelAt = candidate.at;
-        }
-      }
-      const aiIndex = merged.length;
-      aiNewIndex.set(oldIndex, aiIndex);
-      const firstEntryId = bucket.entryIds[0];
-      const lastEntryId = bucket.entryIds[bucket.entryIds.length - 1];
-      merged.push({
-        entryId: lastEntryId as string,
-        kind: "assistant",
-        text: previewText(fullText),
-        fullText,
-        ...(firstEntryId === undefined ? {} : { firstEntryId }),
-        ...(lastEntryId === undefined ? {} : { lastEntryId }),
-        ...(label === null ? {} : { label }),
-        parent: index,
-        children: [],
-      });
-    }
-  }
-
+  const merged = listed;
   const children: number[][] = merged.map(() => []);
   for (let index = 0; index < merged.length; index += 1) {
     const parent = (merged[index] as ListedNode).parent;
@@ -269,14 +271,20 @@ export function buildSessionTree(tree: readonly unknown[], leafId: string | null
 
   const onBranch = new Set<string>();
   for (let id = leafId; id !== null && !onBranch.has(id); id = parentOf.get(id) ?? null) onBranch.add(id);
+  // 合并节点只要任意一条所属条目在当前分支上，它就在；停在工具调用 / 工具结果上的叶子也算。
+  const itemOnBranch = merged.map((item) => (item.entryIds ?? [item.entryId]).some((id) => onBranch.has(id)));
 
   const indents: number[] = [];
   return merged.map((item, index) => {
     const parent = item.parent >= 0 ? (merged[item.parent] as ListedNode) : null;
     const indent = parent === null ? 0 : (indents[item.parent] as number) + (parent.children.length > 1 ? 1 : 0);
     indents[index] = indent;
-    const here = onBranch.has(item.entryId);
-    const label = labels.get(item.entryId)?.label ?? item.label ?? null;
+    let labelRecord: LabelRecord | undefined;
+    for (const entryId of item.entryIds ?? [item.entryId]) {
+      const candidate = labels.get(entryId);
+      if (candidate !== undefined && isNewerLabel(candidate, labelRecord)) labelRecord = candidate;
+    }
+    const label = labelRecord?.label ?? null;
     return {
       entryId: item.entryId,
       kind: item.kind,
@@ -284,12 +292,13 @@ export function buildSessionTree(tree: readonly unknown[], leafId: string | null
       ...(item.fullText === undefined ? {} : { fullText: item.fullText }),
       ...(item.firstEntryId === undefined ? {} : { firstEntryId: item.firstEntryId }),
       ...(item.lastEntryId === undefined ? {} : { lastEntryId: item.lastEntryId }),
+      ...(item.entryIds === undefined || item.entryIds.length <= 1 ? {} : { entryIds: item.entryIds }),
       ...(item.tokensBefore === undefined ? {} : { tokensBefore: item.tokensBefore }),
       ...(label === null ? {} : { label }),
       parent: parent === null ? null : parent.entryId,
       indent,
-      onCurrentBranch: here,
-      current: here && !item.children.some((child) => onBranch.has((merged[child] as ListedNode).entryId)),
+      onCurrentBranch: itemOnBranch[index] === true,
+      current: itemOnBranch[index] === true && !item.children.some((child) => itemOnBranch[child] === true),
     };
   });
 }

@@ -1,8 +1,8 @@
 # 会话树、分叉、回溯
 
-任务是交互式 omp（TSP）。会话树用 omp 自己的三样东西：会话文件（只读）、`/tree` 选择器（回溯、打标签）、`--fork` 启动参数（分叉成新任务）。**studio 从不写会话文件。**
+任务是交互式 omp（TSP）。会话树用 omp 自己的两样东西：会话文件（只读）、`/tree` 选择器（回溯、打标签）；分叉不再用 `--fork`，由 studio 写一份裁剪过的**新**会话文件再用 `--resume` 起（见「分叉」）。**studio 不修改任何已有的会话文件。**
 
-实现：`src/main/tsp/session-tree-file.ts`（会话文件 → 条目 → 树）、`src/main/tasks/session-tree.ts`（`buildSessionTree` 纯函数）、`src/shared/tsp/session-tree.ts`（omp `/tree` 选择器、输入框、用户消息卡片的纯函数）、`src/main/tasks/tsp-session-tree.ts`（`TspSessionTree`：`getSessionTree` / `prepareFork` / `rewindTo` / `labelEntry`，`TspRunner` 转发）、`task-pool.ts` 的 `forkTask`；`TaskRecord.forkFrom`；`launch-args.ts` 的 `forkSessionFile`。界面 `src/renderer/src/features/conversation/`（`SessionTreePanel.tsx`、`session-tree-store.ts`、`fork-actions.ts`；`App.tsx` 在 `TspView` 旁挂面板）；`features/tsp/actions.ts` 接管 omp 的 `rewind` 图标。测试：`test/tsp-session-tree.test.ts`（真实会话文件 `fixtures/omp-session/*.jsonl` 和 omp 录的 `fixtures/tsp/session-tree*.jsonl`）、`test/session-tree.test.ts`（`buildSessionTree`）、`test/task-tsp-tree.test.ts`（任务池 + 假 omp）、`test/e2e/session-tree.e2e.ts`。
+实现：`src/main/tsp/session-tree-file.ts`（会话文件 → 条目 → 树；`pruneSessionForFork` / `forkSessionFilePath` 写分叉的新文件）、`src/main/tasks/session-tree.ts`（`buildSessionTree` 纯函数）、`src/shared/tsp/session-tree.ts`（omp `/tree` 选择器、输入框、用户消息卡片的纯函数）、`src/main/tasks/tsp-session-tree.ts`（`TspSessionTree`：`getSessionTree` / `prepareFork` / `rewindTo` / `labelEntry`，`TspRunner` 转发）、`task-pool.ts` 的 `forkTask`；`TaskRecord.forkFrom`（旧记录兼容）；`launch-args.ts` 的 `forkSessionFile`（同上）。界面 `src/renderer/src/features/conversation/`（`SessionTreePanel.tsx`、`session-tree-store.ts`、`fork-actions.ts`；`App.tsx` 在 `TspView` 旁挂面板）；`features/tsp/actions.ts` 接管 omp 的 `rewind` 图标。测试：`test/tsp-session-tree.test.ts`（真实会话文件 `fixtures/omp-session/*.jsonl`、omp 录的 `fixtures/tsp/session-tree*.jsonl`、裁剪单测）、`test/session-tree.test.ts`（`buildSessionTree`）、`test/task-tsp-tree.test.ts`（任务池 + 假 omp）、`test/e2e/session-tree.e2e.ts`。
 
 ## 实测（omp 18.12.5，真实 omp、临时 `PI_CODING_AGENT_DIR`、deepseek-v4-flash，两轮对话 ALPHA / BETA；2026-10-21）
 
@@ -19,9 +19,9 @@
 - **直接摘要**（选择器底栏动作 `summarize` = Shift+Enter，录制 `session-tree-summarize.jsonl`）：`select item=<条目>` 再 `action act="summarize"`，**不管 `branchSummary.enabled`** 都不弹提示直接摘要并回溯，同样追加 `branch_summary`。studio 的"回溯时摘要"就是它。
 - **压缩过的会话**（`compaction` 条目，`firstKeptEntryId` = 保留的最早条目）：`--resume` 后 omp **只画压缩点之后的内容**（没有任何 `omp.user` 卡片），但 `/tree` 仍列出整份文件的全部条目；`activate` 压缩点**之前**的用户消息照常成功。录制 `session-tree-compacted.jsonl`，会话 `fixtures/omp-session/compacted.jsonl`。
 
-**`--fork=<会话文件>`**（`omp --help` 18.12.5 **没有列出**，但 omp 文档 `session-operations-export-share-fork-resume.md` 写了，实测可用）：复制整个会话文件，新 `session` 头（新 `id`、`parentSession` = 原会话 id，其余条目 id 原样保留），建在当前 cwd 对应的会话目录里；**新文件在启动时就已落盘**，OSC `omp_session_file` 启动时就报它的路径（所以 `persistSessionFile` 立刻能记下）。原文件逐字节不变。`--fork` 总是整份复制，叶子是文件最后一个条目；要回到某条消息之前，只能在新进程里再用 `/tree` 回溯。和 `--model` / `--thinking` 一起用没问题。
+**`--fork=<会话文件>`**（`omp --help` 18.12.5 **没有列出**，但 omp 文档 `session-operations-export-share-fork-resume.md` 写了，实测可用）：复制整个会话文件，新 `session` 头（新 `id`、`parentSession` = 原会话 id，其余条目 id 原样保留），建在当前 cwd 对应的会话目录里；**新文件在启动时就已落盘**，OSC `omp_session_file` 启动时就报它的路径（所以 `persistSessionFile` 立刻能记下）。原文件逐字节不变。`--fork` 总是整份复制，叶子是文件最后一个条目；要回到某条消息之前，只能在新进程里再用 `/tree` 回溯。和 `--model` / `--thinking` 一起用没问题。**studio 不再用它**（整份复制会把父会话的废弃分支带进新会话），改用自己裁剪的新文件 + `--resume`，见下「分叉」；`launch-args.ts` 的 `forkSessionFile` 只为读旧 `tasks.json` 里的 `forkFrom` 保留。
 
-**端到端复核**（真实 omp，经 `TaskPool`）：`forkTask` 后新会话文件 1 个、原文件不变、新任务记下 `sessionFile` 并清掉 `forkFrom`；在新任务里发消息，新消息的 `parentId` = 被选消息的父条目（真分叉在新文件里）；原任务里连续两次 `branchTask` 都成功，文件不变，树里的"当前"跟着移动。
+**端到端复核**（真实 omp，经 `TaskPool`，旧 `--fork` 流程）：`forkTask` 后新会话文件 1 个、原文件不变、新任务记下 `sessionFile`；在新任务里发消息，新消息的 `parentId` = 被选消息的父条目；原任务里连续两次 `branchTask` 都成功，文件不变，树里的"当前"跟着移动。现在的裁剪流程见 `test/task-tsp-tree.test.ts` 的「forkTask」两组（新文件条目 = `root → leafId`、原文件逐字节不变、`--resume=<新文件>`、新进程不收 `/tree`）。
 
 ## 设计
 
@@ -30,13 +30,16 @@
 - **摘要**：面板底部开关"回溯时让 omp 摘要被放弃的分支"（`session-tree-summarize`，默认关，不记忆）；勾上后选中 = `branchTask(id, entry, true)` → `select` + `action summarize`，面板保持打开、标题换成 `tree.summarizing` 直到 omp 写完，成功后关面板；`BranchTaskResult.summarized` 回报。没勾时如果 omp 开着 `branchSummary.enabled` 弹出摘要提示，studio 自动答 No summary（所以分叉出的新任务也不会被提示卡住）。
 - **回溯**（`TspRunner.rewindTo`，`#exclusive` 串行）：校验目标是这个会话的用户消息 → `start()` → 要求这一轮已结束（`working`、有对话框、有在跑的工具/子代理都拒绝：`the session is busy; wait for the current turn to finish`，界面 `error.sessionBusy`）→ 清空 omp 输入框 → `send "/tree"` → 等 tree picker，目标不在 `items` 里就 Esc 并报错 → `activate` → 等选择器关闭 → 短暂等预填/toast（等不到不算失败）→ 再清空输入框 → 记 `LeafOverride`。`branchTask`（面板选中）就是它：就地回溯，会话文件不变。
   - omp 的 `treeFilterMode` 默认是 `branches`：会话一分叉，`/tree` 就开成 Branches 图，`items` 只有每条分支的叶子。目标是旧分支中间的用户消息时它不在 `items` 里；studio 先 `action {act:"tab", value:"all"}` 切到 All（旧版没有 tab 时按一次 `filter`，Ctrl+O），等目标出现再 `activate`。
-- **分叉**（`TaskPool.forkTask`）：`prepareFork` 校验（这一轮已结束；有会话文件；条目是用户消息，null = 当前分支最后一条用户消息）→ 新增任务记录 `{sessionFile:null, forkFrom:<原会话文件>, 同项目/cwd/worktree/模型/思考强度}` → 第一次启动 `omp --fork=<forkFrom>`（已有 `sessionFile` 时 `--resume` 优先）→ 新文件一落盘，`persistSessionFile` 记 `sessionFile` 并清掉 `forkFrom` → 在新进程里 `rewindTo(条目 id, 已查好的目标)`（目标取自原文件：`--fork` 保留条目 id）。第三个参数 `mode`：面板、用户消息上的分叉、`/fork` 都是 `before-user`，回答上的分叉是 `after-answer`。回溯失败时新任务保留（它是原会话的完整副本），错误照抛，不自动删。原任务全程不动、不需要进程。
+- **分叉**（`TaskPool.forkTask`，2026-12-10 改为自己裁剪新文件）：`prepareFork` 校验（这一轮已结束；有会话文件；目标条目存在；`before-user` 要求是用户消息，`after-answer` 也要求用户消息且它在当前分支上有回答，`at-entry` / `before-entry` 要求是 AI Output 节点——User 消息走 `at-entry` 直接报错，因为 omp 没有 `leaf=user` 入口，那会落到下一条助手消息上）→ 返回 `{sourceFile, point:{mode, leafId, text}}`。
+  - `forkTask` 按 `leafId` 从原文件里取出 `root → leafId` 的父链（`pruneSessionForFork`），丢掉所有旁支和继承来的废弃分支；标题槽按原行宽补齐、只换 `updatedAt`；会话头写新 `id`、`parentSession` = 原文件路径、`forkTrigger:"edit"`、`forkedAt:leafId`、`branchOf` = 原会话 id、`providerPromptCacheKey`（照 omp 自己的消息级分叉格式，omp 19.4.8 实测）。`label` 条目挂在打标当时的文件叶子上，不一定是这条链上的条目：目标仍在保留历史里的最终标签重接到链尾（空标签只用来清除链上已有的非空标签），新文件仍是闭合单链，分叉点之前打的标签不会丢。
+  - 新文件用 `writeFileAtomic` 写到**原父文件同目录**、按 omp 命名 `<时间戳>_<id>.jsonl`；原父会话文件一个字节不碰。任务记录直接 `{sessionFile:<新文件>, forkFrom:null, 同项目/cwd/worktree/模型/思考强度}`，第一次启动就是 `--resume=<新文件>`：**新进程内存里没有任何废弃分支**，不再需要 `--fork` + `/tree` 两步，也没有"移动叶子失败"的中间态。
+  - 第三个参数 `mode`：面板 / Chat Graph 的 User 节点、用户消息上的分叉、`/fork` 都是 `before-user`（`text` = 那条消息原文，回填新任务输入框）；回答上的分叉是 `after-answer`（`leafId` = 这一轮最后一条助手消息）；Chat Graph 的 AI Output 节点是 `at-entry` / `before-entry`（后者从 `firstEntryId` 沿 `parentId` 跳过整轮工具结果 / 助手消息，停在用户消息或用户消息之后的非消息条目上，不会留半截工具调用）。返回 `text:""` 的模式输入框空着。
   - 标题照抄原任务，不加后缀：侧栏按新会话头的 `parentSession` 把它缩进在原会话下面（issue #9，见 `session-history.md`）。
   - worktree 任务的分叉共用同一个 worktree（omp 会话绑 cwd，分叉必须在同一目录恢复），后果是两个任务改的是同一份工作区；`discardWorktree` 在还有别的任务（**含已归档的**）用它时拒绝（`the worktree is shared with another task`，界面 `error.worktreeShared`）。
 - **用户消息的回退图标**：omp 在每张 `omp.user` 卡片的工具行里画了 `icon` 节点（`actions.click:"rewind"`）；studio 接管：`features/tsp/actions.ts` 的 `rewind` 打开面板，并按"这张卡片从末尾数第几张"对位到当前分支上同序的用户消息（从末尾数，因为压缩过的会话 omp 只画压缩点之后的消息）。`rewind` 不发给 omp（omp 自己的全屏回退选择器不出现）。
 - **IPC 收窄**：`getSessionTree(taskId)`、`forkTask(taskId, entryId|null, mode)`（`validate.ts` 的 `parseOneOf`）、`branchTask(taskId, entryId, summarize?)` 只作用于已存在的任务；entryId 限长，由主进程对照会话文件校验；渲染进程不传路径。
 - **入口**：`/tree`、命令面板「会话树」、用户消息上 omp 的回退图标（对准那条消息）、任务菜单（`task-menu.tsx`；不是当前任务时先选中再打开，面板只画在当前任务上）。`/fork`（`studio-slash-table.ts`）= 从当前分支最后一条用户消息分叉（不是 omp 自己 `/fork` 的"复制整个会话"语义）。
-- **界面**：外壳 `ui/Dialog`（`data-testid="session-tree"`）；列表是 listbox，`Enter` / 点击 = 回溯、`Shift+Enter` = 分叉。每行有"从这里分叉"按钮（`session-tree-fork`，任务不空闲时置灰）。分叉成功后关面板、选中新任务、那条消息的文字进它的输入框，失败 toast `tree.forkFailed`。
+- **界面**：外壳 `ui/Dialog`（`data-testid="session-tree"`）；列表是 listbox，`Enter` = 回溯、`Shift+Enter` = 分叉（User 行 = 回到它之前，AI 行 = 含这条回答），点击一行复制原文。行尾 ⋯ 菜单里 User 行只有一条回溯项（`session-tree-rewind`，"回到此消息之前，并把原文放回输入框"）和一条分叉项（`session-tree-fork`，"回到此消息之前新建会话，并把原文填入输入框"），AI 行回溯只有一条（`session-tree-rewind-include`，"含这条回答"）、分叉有两条（`session-tree-fork-include` / `session-tree-fork-exclude`）；User 行不再提供"含此条消息"，因为 omp 没有 `leaf=user` 入口，那会落到下一条助手消息上，把这一轮的 AI 回答带回来。AI 行也不提供"不含这条回答"：要回到回答之前，操作它上面的用户消息（`rewindAt` 对 AI Output 传 `include=false` 会直接拒绝）。分叉成功后关面板、选中新任务、那条消息的文字进它的输入框，失败 toast `tree.forkFailed`。
 
 ## 标签、压缩点、分支摘要、搜索和回溯提示（omp 18.12.6）
 
@@ -56,9 +59,10 @@
 
 **做法**：回答下方用量行里的分叉按钮 = `forkTask(id, 那一轮的用户消息条目, "after-answer")`。
 - 主进程（`TspSessionTree.prepareFork`）：按当前叶子（含 `LeafOverride`）找这条用户消息在当前分支上的回答 = 到下一条用户消息（`attribution:"agent"` 不算）之前最后一条助手消息（`session-tree-file.ts` 的 `findAnswerEntry`）。不在当前分支上、或这一轮没有助手消息时拒绝（`that message has no answer on the current branch`），不建任务。
-- 新任务照常 `--fork` 起，再 `TspSessionTree.moveToAnswer`：回答到文件最后一个条目之间只有标记、没有别的消息时（`atFileLeaf`），`--fork` 后叶子已经在它这里，**什么都不发**（再 activate 当前叶子 omp 不动、要超时）；否则 `/tree` → `activate` 那条助手消息 → 等选择器关闭（同回溯的 `#moveLeaf`），再记 `LeafOverride{leafId: 回答}`。返回 `text:""`，新任务的输入框不放东西。
+- 新任务照常裁剪新会话文件（见上「分叉」）：`after-answer` 的 `leafId` = 这条回答，新文件里到它为止、后面什么都没有，`--resume` 起来就停在它上面，不用再在新进程里 `/tree`。返回 `text:""`，新任务的输入框不放东西。
 - 渲染进程（`fork-actions.ts` 的 `forkAfterAnswer`）：按钮所在的助手容器后面还有几张用户消息卡片（`answerTurnFromEnd`，从末尾数）→ 会话树当前分支上倒数同序的用户消息（`focusIndexFromEnd`）→ 它的 `entryId`。
-- 测试：`test/task-tsp-tree.test.ts`「forkTask after-answer」；假 omp 回放 `fixtures/tsp/session-tree-answer.jsonl`（由 `session-tree.jsonl` 改出）；e2e `test/e2e/session-tree.e2e.ts` 两条"回答下方用量行上的分叉"。
+- Chat Graph 的 AI Output 节点用 `at-entry` / `before-entry`（同一套裁剪，`before-entry` 停在 `firstEntryId` 之前）；User 节点固定 `before-user`。
+- 测试：`test/task-tsp-tree.test.ts`「forkTask after-answer / AI Output」；`test/tsp-session-tree.test.ts`「pruneSessionForFork」；e2e `test/e2e/session-tree.e2e.ts` 两条"回答下方用量行上的分叉"。
 
 ## omp 19.2 的回溯换新会话文件（实测 omp 19.2.1，2026-11-26）
 
@@ -84,8 +88,8 @@
 
 ## 已知限制和没测的
 
-- **回溯不持久**：叶子移动只在 omp 进程内存里。回溯后不发消息就关掉任务/退出应用，下次 `--resume` 回到文件最后一个条目，回溯丢了；分叉出的新任务同理。omp 终端版也是这样。studio 不该写文件让它持久。
-- **分叉是整份复制**：新任务的会话文件里还保留着原会话在分叉点之后的消息（成了另一条分支），对话流看不到，面板里能看到。
+- **回溯不持久**：叶子移动只在 omp 进程内存里。回溯后不发消息就关掉任务/退出应用，下次 `--resume` 回到文件最后一个条目，回溯丢了；在分叉出的新任务里回溯也一样。omp 终端版也是这样。studio 不该写文件让它持久。
+- **分叉文件是裁剪过的**：新任务的会话文件只保留 `root → 分叉点` 的父链（加上落在保留历史上的 `label`），父会话在分叉点之后的废弃分支不在里面；旧版本留下的整份复制 fork 文件在会话图里仍按共享前缀去重。
 - 运行中（或有未答对话框、在跑的工具/子代理）的任务不能回溯和分叉；分叉按钮置灰，回溯由主进程拒绝。
 - 压缩后 omp 里没有 `omp.user` 卡片的那些消息没有回退图标，只能从面板进。
 - 打在助手消息、工具调用等面板不列的条目上的标签（omp 的 `/tree` 里可以给任何条目打）面板不显示，也不能从面板给这些条目打标签。

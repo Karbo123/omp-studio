@@ -13,6 +13,7 @@ import {
 
 let scratch: string;
 let sessionFile: string;
+let oldSessionFile: string;
 
 beforeAll(async () => {
   scratch = await mkdtemp(path.join(os.tmpdir(), "omp-studio-subagent-file-"));
@@ -69,6 +70,14 @@ beforeAll(async () => {
     path.join(dir, "Back.jsonl"),
     [change("google-antigravity/gemini-3.8-flash", true), change("anthropic/claude-opus-5-5", false)].join("\n"),
   );
+  // 回溯换了会话文件之后，旧子代理的记录留在旧会话旁（leftSessionFiles 回退）。
+  oldSessionFile = path.join(scratch, "2026-10-20T10-00-00-000Z_01a15fb2.jsonl");
+  const oldDir = path.join(scratch, "2026-10-20T10-00-00-000Z_01a15fb2");
+  await mkdir(oldDir);
+  await writeFile(
+    path.join(oldDir, "Legacy.jsonl"),
+    JSON.stringify({ type: "message", message: { role: "assistant", content: [{ type: "text", text: "old" }] } }),
+  );
 });
 afterAll(async () => {
   await rm(scratch, { recursive: true, force: true });
@@ -122,6 +131,12 @@ describe("readSubagentRecord", () => {
     const record = await readSubagentRecord(sessionFile, "Alpha");
     expect(record.messages).toHaveLength(1);
     expect(record.output).toBeNull();
+    expect(record.unavailable).toBeNull();
+  });
+
+  it("当前会话没有记录时回退到历史会话旁的记录", async () => {
+    const record = await readSubagentRecord([sessionFile, oldSessionFile], "Legacy");
+    expect(record.messages).toHaveLength(1);
     expect(record.unavailable).toBeNull();
   });
 

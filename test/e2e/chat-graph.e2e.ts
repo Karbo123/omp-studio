@@ -5,7 +5,7 @@
 import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { expect, test } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
 import { launchApp, type LaunchedApp } from "./launch.ts";
 import type { ProjectId, TaskId, TaskState } from "../../src/shared/ipc.ts";
 import { emptySessionToggles } from "../../src/shared/omp-output/toggles.ts";
@@ -182,17 +182,23 @@ async function stubMain(app: LaunchedApp["app"]): Promise<void> {
         return { task: data.task, text: "" };
       };
       stub("forkSession", (sessionId, entryId, mode) => {
-        if (sessionId !== "s1" || entryId !== "u2" || mode !== "at-entry")
+        if (sessionId !== "s1" || entryId !== "u2" || mode !== "before-user")
           throw new Error(`unexpected session fork: ${String(sessionId)} ${String(entryId)} ${String(mode)}`);
         return doFork();
       });
       stub("forkTask", (taskId, entryId, mode) => {
-        if (taskId !== "t1" || entryId !== "u2" || mode !== "at-entry")
+        if (taskId !== "t1" || entryId !== "u2" || mode !== "before-user")
           throw new Error(`unexpected task fork: ${String(taskId)} ${String(entryId)} ${String(mode)}`);
         return doFork();
       });
       stub("labelTreeEntry", () => undefined);
-      stub("branchTask", () => ({ text: "" }));
+      stub("branchTask", (taskId, entryId, summarize, include) => {
+        if (taskId !== "t1" || entryId !== "u2" || summarize !== false || include !== false)
+          throw new Error(
+            `unexpected branch: ${String(taskId)} ${String(entryId)} ${String(summarize)} ${String(include)}`,
+          );
+        return { text: "" };
+      });
     },
     {
       projects: [project],
@@ -207,6 +213,15 @@ async function stubMain(app: LaunchedApp["app"]): Promise<void> {
       }),
     },
   );
+}
+
+/** 从侧栏项目菜单打开 Chat Graph（悬浮项目头才显示入口）。 */
+async function openChatGraph(page: Page): Promise<void> {
+  const folder = page.getByTestId("sidebar").getByRole("region", { name: project.name });
+  await expect(folder).toBeVisible();
+  await folder.locator(".sb-group-head").hover();
+  await page.getByTestId("sidebar-project-graph").click();
+  await expect(page.getByTestId("chat-graph-dialog")).toBeVisible();
 }
 
 for (const viewport of [
@@ -269,7 +284,8 @@ for (const viewport of [
       await aiTick.click({ force: true });
       const aiCard = page.getByTestId("chat-graph-card");
       await expect(aiCard).toHaveAttribute("data-node-kind", "assistant");
-      await expect(aiCard.getByTestId("chat-graph-rewind-more")).toBeVisible();
+      await expect(aiCard.getByTestId("chat-graph-rewind")).toBeVisible();
+      await expect(aiCard.getByTestId("chat-graph-rewind-more")).toHaveCount(0);
       await expect(aiCard.getByTestId("chat-graph-fork-after-more")).toBeVisible();
       // 活动任务节点的“跳转至此”已足够；打开会话只留给未挂载的历史会话。
       await expect(aiCard.getByTestId("chat-graph-open")).toHaveCount(0);
@@ -354,7 +370,11 @@ for (const viewport of [
       await expect(card).toBeVisible();
       await expect(card).toContainText("Turn 2");
       await expect(card.getByTestId("chat-graph-card-text")).toContainText("Add the sidebar entry");
-      await expect(card.getByTestId("chat-graph-fork-after")).toBeEnabled();
+      // User 节点只有一个分叉按钮：omp 的 /tree 没有 leaf=user 入口，"含此条消息"会把这一轮的回答带进新会话。
+      await expect(card.getByTestId("chat-graph-fork-before")).toBeEnabled();
+      await expect(card.getByTestId("chat-graph-fork-after-more")).toHaveCount(0);
+      // 回溯也只有单一入口：不再有"包含此条消息"的下拉。
+      await expect(card.getByTestId("chat-graph-rewind-more")).toHaveCount(0);
 
       // Esc 先关卡片、再取消分支选中；两次都不关闭对话框。
       await page.keyboard.press("Escape");
@@ -371,6 +391,72 @@ for (const viewport of [
       );
       await expect(dialog).toBeVisible();
       // 重新选中同一轮，继续验证拖拽与分叉。
+      await expect(searchTick).toHaveCount(1);
+      await searchTick.click({ force: true });
+      await expect(card).toBeVisible();
+
+      // 交互状态机回归：卡片关掉 / Esc / 轻点端点 / 换曲线之后，悬停选中曲线仍要出波包刻度
+      // （以前"指针在卡片上"的布尔状态会卡在 true，鼠标再怎么移都不再画刻度）。
+      const tickBox = (await page.getByTestId("chat-graph-tick").first().boundingBox())!;
+      const tickPoint = { x: tickBox.x + tickBox.width / 2, y: tickBox.y + tickBox.height / 2 };
+      const wave = async () => {
+        const ticks = page.getByTestId("chat-graph-tick");
+        await expect.poll(() => ticks.count()).toBeGreaterThan(0);
+        const heights: number[] = [];
+        for (let index = 0; index < (await ticks.count()); index += 1) {
+          heights.push(Number(await ticks.nth(index).getAttribute("data-tick-envelope")));
+        }
+        expect(Math.max(...heights)).toBe(1);
+        expect(Math.min(...heights)).toBeLessThan(Math.max(...heights));
+      };
+      const cardBox = (await card.boundingBox())!;
+      // 1) 指针移进卡片再点关闭：卡片卸载不会补发 pointerleave。
+      await page.mouse.move(cardBox.x + 24, cardBox.y + 24);
+      await card.getByTestId("chat-graph-card-close").click();
+      await expect(card).toBeHidden();
+      await page.mouse.move(tickPoint.x, tickPoint.y);
+      await wave();
+      // 2) 锁定刻度后按 Esc：点当前悬停出来的刻度（搜索刻度在选中曲线上不画）。
+      await page.getByTestId("chat-graph-tick").first().click({ force: true });
+      await expect(card).toBeVisible();
+      await page.mouse.move(cardBox.x + 24, cardBox.y + 24);
+      await page.keyboard.press("Escape");
+      await expect(card).toBeHidden();
+      await page.mouse.move(tickPoint.x, tickPoint.y);
+      await wave();
+      // 3) 轻点端点（按下即抬起，没有拖动）：选中曲线，不能把选中态清掉。
+      const endHit = page.locator('[data-testid="chat-graph-handle-hit"][data-curve-id="s1:u1"][data-end="end"]');
+      const endBox = (await endHit.boundingBox())!;
+      await page.mouse.move(endBox.x + endBox.width / 2, endBox.y + endBox.height / 2);
+      await page.mouse.down();
+      await page.mouse.up();
+      await expect(rootCurve).toHaveAttribute("data-selected", "true");
+      await page.mouse.move(tickPoint.x, tickPoint.y);
+      await wave();
+      // 4) 换到另一条曲线再点回来。
+      await page.getByTestId("chat-graph-search").fill("Keep this branch");
+      const otherTick = page.getByTestId("chat-graph-search-tick");
+      await expect(otherTick).toHaveCount(1);
+      await otherTick.click({ force: true });
+      await expect(oldBranch).toHaveAttribute("data-selected", "true");
+      await page.getByTestId("chat-graph-search").fill("Add the sidebar entry");
+      await expect(searchTick).toHaveCount(1);
+      await searchTick.click({ force: true });
+      await expect(card).toBeVisible();
+      // 5) 全部取消后直接点曲线本体：选中曲线，并按点击位置换算最近的刻度（立刻出波包）。
+      await page.keyboard.press("Escape");
+      await page.keyboard.press("Escape");
+      await expect(card).toBeHidden();
+      const prefix = (await rootCurve.getByTestId("chat-graph-segment").first().boundingBox())!;
+      // 主线根曲线的第一段是水平线：取两个刻度之间（离端点热区 18px、离刻度热区 7px 都远）的位置点下去。
+      await page.mouse.click(prefix.x + 30, prefix.y + prefix.height / 2);
+      await expect(rootCurve).toHaveAttribute("data-selected", "true");
+      await wave();
+      // 后面拖拽 / 收起要用 u2 那张卡片，按原路重新锁定。
+      // 第一下 Esc 关掉悬停卡片，第二下才取消分支选中（搜索刻度在选中曲线上不画）。
+      await page.keyboard.press("Escape");
+      await page.keyboard.press("Escape");
+      await expect(rootCurve).not.toHaveAttribute("data-selected", "true");
       await expect(searchTick).toHaveCount(1);
       await searchTick.click({ force: true });
       await expect(card).toBeVisible();
@@ -399,8 +485,8 @@ for (const viewport of [
       await collapsed.click();
       await expect(page.getByTestId("chat-graph-curve")).toHaveCount(2);
 
-      // 卡片分叉（包含当前节点）：新曲线出现，弹窗关闭，侧栏把新会话缩进在 s1 下面。
-      await card.getByTestId("chat-graph-fork-after").click();
+      // 卡片分叉（User 节点 = 回到这条消息之前）：新曲线出现，弹窗关闭，侧栏把新会话缩进在 s1 下面。
+      await card.getByTestId("chat-graph-fork-before").click();
       await expect(dialog).toBeHidden();
       await expect(folder.locator(".sb-group-toggle")).toBeVisible();
       if ((await folder.getByTestId("sidebar-session").count()) === 0) await folder.locator(".sb-group-toggle").click();
@@ -429,9 +515,8 @@ for (const viewport of [
       await expect(dialog).toBeHidden();
 
       await forked.hover();
-      const sessionGraph = forked.getByTestId("session-chat-graph");
-      await expect(sessionGraph).toBeVisible();
-      await sessionGraph.click();
+      await forked.getByRole("button", { name: "More actions" }).click();
+      await page.getByTestId("session-menu-chat-graph").click();
       await expect(dialog).toBeVisible();
       await expect(page.getByTestId("chat-graph-curve")).toHaveCount(3);
     } finally {
@@ -440,6 +525,75 @@ for (const viewport of [
     }
   });
 }
+
+test("Chat Graph 卡片：User 节点回溯只有单一入口，点击走 include=false", async () => {
+  test.setTimeout(60_000);
+  const work = await mkdtemp(path.join(os.tmpdir(), "omp chat graph user rewind e2e-"));
+  const launched = await launchApp({ PI_CODING_AGENT_DIR: path.join(work, "agent") });
+  const { app, page } = launched;
+  try {
+    await page.emulateMedia({ colorScheme: "light", reducedMotion: "reduce" });
+    await stubMain(app);
+    await page.reload();
+    await openChatGraph(page);
+    await page.getByTestId("chat-graph-search").fill("Add the sidebar");
+    await page.getByTestId("chat-graph-search-tick").click({ force: true });
+    const card = page.getByTestId("chat-graph-card");
+    await expect(card).toHaveAttribute("data-node-kind", "user");
+    await expect(card.getByTestId("chat-graph-rewind-more")).toHaveCount(0);
+    // stub 只接受 include=false：User 节点不再提供“包含此条消息”的回溯。
+    await card.getByTestId("chat-graph-rewind").click();
+    await expect(page.getByTestId("chat-graph-dialog")).toBeHidden();
+  } finally {
+    await launched.close();
+    await rm(work, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  }
+});
+
+test("Chat Graph 卡片：悬停（未锁定）打开 ⋯ 菜单，指针移进菜单项后卡片和菜单不卸载", async () => {
+  test.setTimeout(60_000);
+  const work = await mkdtemp(path.join(os.tmpdir(), "omp chat graph menu hover e2e-"));
+  const launched = await launchApp({ PI_CODING_AGENT_DIR: path.join(work, "agent") });
+  const { app, page } = launched;
+  try {
+    await page.emulateMedia({ colorScheme: "light", reducedMotion: "reduce" });
+    await stubMain(app);
+    await page.reload();
+    await openChatGraph(page);
+    const root = page.locator('[data-testid="chat-graph-curve"][data-curve-id="s1:u1"]');
+    const segment = root.getByTestId("chat-graph-segment").first();
+    const box = (await segment.boundingBox())!;
+    // 点曲线只选中分支；卡片靠悬停刻度出现，没有锁定（selectedTick 为空）。
+    await page.mouse.click(box.x + 30, box.y + box.height / 2);
+    await expect(root).toHaveAttribute("data-selected", "true");
+    const tick = page.getByTestId("chat-graph-tick").first();
+    const tickBox = (await tick.boundingBox())!;
+    await page.mouse.move(tickBox.x + tickBox.width / 2, tickBox.y + tickBox.height / 2);
+    const card = page.getByTestId("chat-graph-card");
+    await expect(card).toBeVisible();
+    await card.getByTestId("chat-graph-more").click();
+    const menu = page.getByTestId("chat-graph-card-menu");
+    await expect(menu).toBeVisible();
+    const itemBox = (await menu.getByRole("menuitem").first().boundingBox())!;
+    await page.mouse.move(itemBox.x + itemBox.width / 2, itemBox.y + itemBox.height / 2);
+    // 菜单是 Portal：指针移进去时 React 事件仍冒泡到画布；以前这里会清 hoverTick 把卡片和菜单一起卸载。
+    await expect(card).toBeVisible();
+    await expect(menu).toBeVisible();
+    // Esc 只关菜单，不连带关卡片。
+    await page.keyboard.press("Escape");
+    await expect(menu).toBeHidden();
+    await expect(card).toBeVisible();
+    // 再点 ⋯ 打开，再点一次关闭（toggle）。
+    await card.getByTestId("chat-graph-more").click();
+    await expect(menu).toBeVisible();
+    await card.getByTestId("chat-graph-more").click();
+    await expect(menu).toBeHidden();
+    await expect(card).toBeVisible();
+  } finally {
+    await launched.close();
+    await rm(work, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  }
+});
 
 test("Chat Graph wide：10 条分支的宏观曲线和选中分支卡片不压线", async () => {
   test.setTimeout(90_000);

@@ -91,7 +91,7 @@ import { readSubagentRecord } from "../tsp/subagent-file.ts";
 import { SubagentRevivalWatch } from "../tsp/subagent-revival-watch.ts";
 import { WorkflowWatch } from "../workflows/workflow-watch.ts";
 import { HubDriver } from "./tsp-hub-driver.ts";
-import type { AnswerTarget, LeafOverride, RewindTarget } from "../tsp/session-tree-file.ts";
+import type { LeafOverride, RewindTarget } from "../tsp/session-tree-file.ts";
 import { initialMachineState, transition, type MachineInput, type MachineState } from "./task-machine.ts";
 import { pathKey, SessionFileTakenError, type TaskRecord } from "./task-registry.ts";
 import { WorkspaceDirs } from "./workspace-dirs.ts";
@@ -101,7 +101,7 @@ import { deriveComposerFacts, type ComposerFacts, type ModeOp } from "../../shar
 import { TspBtw } from "./tsp-btw.ts";
 import { TspDocScans } from "./tsp-doc-scans.ts";
 import { TspCommands, CONFIRM_TIMEOUT_MS, ESC_KEY } from "./tsp-commands.ts";
-import { TspSessionTree, type EntryTarget, type ForkPoint } from "./tsp-session-tree.ts";
+import { TspSessionTree, type ForkPoint } from "./tsp-session-tree.ts";
 import { TspComposerObserver } from "./tsp-composer-observer.ts";
 import { fillFileSlots } from "../../shared/composer-files.ts";
 import { resolveComposerFiles } from "../files/composer-files.ts";
@@ -163,6 +163,8 @@ export interface TspRunnerHost {
    * （session_in_use）；检查本身失败时照常起。没提供时不检查（删除会话的临时进程、多数测试）。
    */
   sessionInUse?(sessionFile: string): Promise<boolean>;
+  /** 会话 id → 会话文件（工作流父会话链里 ID 形态的 `parentSession`）；没提供时只认路径形态。 */
+  resolveSessionFile?(id: string): Promise<string | null>;
 }
 
 /** omp 对一个项目的新任务默认值：和草稿页同源（`omp config list` 的 modelRoles.default / defaultThinkingLevel，没设置时用服务进程 get_state 的模型）。 */
@@ -414,6 +416,9 @@ export class TspRunner {
     this.#workflowWatch = new WorkflowWatch({
       cwd: () => this.cwd,
       sessionFile: () => this.#currentSessionFile(),
+      ...(host.resolveSessionFile && {
+        resolveSessionFile: (id: string) => host.resolveSessionFile!(id),
+      }),
       onChange: (runs) => {
         this.#workflows = runs;
         this.#publish();
@@ -498,6 +503,7 @@ export class TspRunner {
       todoPhases: this.#composerState.todoPhases,
       workspaceDirs: this.#workspace.dirs,
       cwd: this.cwd,
+      sessionFile: this.#currentSessionFile(),
       worktreeBranch: this.#record.worktreeBranch,
       runStartedAt: m.working ? this.#runStartedAt : null,
       fastMode: { enabled: derived.fastEnabled, active: derived.fastEnabled },
@@ -779,7 +785,7 @@ export class TspRunner {
             const scans = this.#scansFor(document);
             this.#btw.sync(scans.btwView, scans.btwNotes);
             this.#notifyWaiters(document);
-            this.#revival.sync(this.#currentSessionFile(), this.#scansFor(document).doneAgents);
+            this.#revival.sync(this.#candidateSessionFiles(), this.#scansFor(document).doneAgents);
             this.#syncAgentStarts(this.#scansFor(document).activeAgents);
             this.#syncRestartable();
             this.#syncEditorText(document);
@@ -829,7 +835,7 @@ export class TspRunner {
       const scans = this.#scansFor(session.document);
       this.#btw.sync(scans.btwView, scans.btwNotes);
       this.#notifyWaiters(session.document);
-      this.#revival.sync(this.#currentSessionFile(), this.#scansFor(session.document).doneAgents);
+      this.#revival.sync(this.#candidateSessionFiles(), this.#scansFor(session.document).doneAgents);
       this.#syncAgentStarts(this.#scansFor(session.document).activeAgents);
       void this.#refreshCatalog(false);
     } catch (error) {
@@ -1629,6 +1635,19 @@ export class TspRunner {
     return this.#sessionFile === undefined ? this.#record.sessionFile : this.#sessionFile;
   }
 
+  /**
+   * 子代理记录可能落在当前会话旁，也可能落在回溯前的会话、或 fork 的父会话旁：
+   * omp 换会话文件时旧记录不会搬过来。按「当前 → 回溯前 → 父会话」去重。
+   */
+  #candidateSessionFiles(): string[] {
+    const files = [this.#currentSessionFile(), ...(this.#record.leftSessionFiles ?? []), this.#record.forkFrom];
+    const candidates: string[] = [];
+    for (const file of files) {
+      if (file !== null && file !== undefined && !candidates.includes(file)) candidates.push(file);
+    }
+    return candidates;
+  }
+
   /** 回溯和分叉要求这一轮已经结束：omp 的 `/tree` 在运行中会打断或搅乱这一轮，分叉复制的文件也要写完。 */
   #assertTurnFinished(): void {
     const session = this.#session;
@@ -1665,14 +1684,6 @@ export class TspRunner {
 
   rewindAt(entryId: string, include: boolean, summarize = false): Promise<{ text: string; summarized: boolean }> {
     return this.#tree.rewindAt(entryId, include, summarize);
-  }
-
-  moveToAnswer(answer: AnswerTarget): Promise<void> {
-    return this.#tree.moveToAnswer(answer);
-  }
-
-  moveToEntry(target: EntryTarget): Promise<void> {
-    return this.#tree.moveToEntry(target);
   }
 
   labelEntry(entryId: string, label: string | null): Promise<void> {
@@ -1725,7 +1736,7 @@ export class TspRunner {
 
   /** 子代理的记录和最终输出（会话文件旁的 `<名字>.jsonl` / `.md`）；名字不合规时返回 unavailable，不抛错。 */
   subagentRecord(name: string): Promise<TspSubagentRecord> {
-    return readSubagentRecord(this.#currentSessionFile(), name);
+    return readSubagentRecord(this.#candidateSessionFiles(), name);
   }
 
   focusSubagent(name: string): Promise<void> {

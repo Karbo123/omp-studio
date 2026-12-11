@@ -2,7 +2,7 @@
 // 规则见 docs/architecture/task-model.md（arch 2.3）：进程在任务的标签页开着时一直活着，关标签页（closeTask）才结束；
 // 不按空闲时间、不按进程数回收。
 import { randomUUID } from "node:crypto";
-import { stat } from "node:fs/promises";
+import { readFile, stat } from "node:fs/promises";
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import type {
@@ -42,6 +42,8 @@ import { readSessionHead } from "../history/session-index.ts";
 import { log } from "../log/log.ts";
 import { TspRunner, type NewTaskDefaults, type TspRunnerHost, type TspSessionDeps } from "./tsp-runner.ts";
 import type { LeafOverride } from "../tsp/session-tree-file.ts";
+import { forkSessionFilePath, pruneSessionForFork } from "../tsp/session-tree-file.ts";
+import { writeFileAtomic } from "./atomic-write.ts";
 import { pathKey, type TaskRecord, type TaskRegistry } from "./task-registry.ts";
 import { taskCommandText, type TaskCommand } from "../../shared/omp-output/index.ts";
 import { isMissingFileError, sessionFileMissing } from "./session-file-missing.ts";
@@ -104,6 +106,8 @@ export interface PoolDeps {
    * 任务 `--resume` 已有会话文件之前也问（TspRunnerHost.sessionInUse，占着报 session_in_use）。没传时不检查（单元测试）。
    */
   sessionInUse?(sessionFile: string): Promise<boolean>;
+  /** 会话 id → 会话文件（工作流父会话链里 ID 形态的 `parentSession`）；没传时只认路径形态。 */
+  resolveSessionFile?(id: string): Promise<string | null>;
   /** 对账时第二次看会话文件之前的等待；默认等 MISSING_RECHECK_MS。测试注入，在等待里改文件模拟"短暂不在"。 */
   waitBeforeRecheck?(): Promise<void>;
 }
@@ -156,6 +160,9 @@ export class TaskPool {
           deps.exportSession!(sessionFile, outputPath, cwd),
       }),
       ...(deps.sessionInUse && { sessionInUse: (sessionFile: string) => deps.sessionInUse!(sessionFile) }),
+      ...(deps.resolveSessionFile && {
+        resolveSessionFile: (id: string) => deps.resolveSessionFile!(id),
+      }),
     };
   }
 
@@ -699,21 +706,29 @@ export class TaskPool {
   }
 
   /**
-   * 从一条用户消息分叉出新任务（docs/architecture/session-tree.md）：`entryId` 是会话条目 id（会话树面板的节点；null = 当前分支最后一条用户消息）。
-   * 新任务同项目、同 cwd（worktree 任务的分叉记同一个 worktree，由 discardWorktree 保证不被一方删掉）、同模型；第一次起进程用
-   * `omp --fork=<原会话文件>`（omp 自己复制出新会话文件，我们不写会话文件），起来后在新进程里用 `/tree` 移到分叉点：
-   * `before-user` 回到那条消息之前（TspRunner.rewindTo，返回它的文字），`after-answer` 停在它的回答上（TspRunner.moveToAnswer，
-   * 叶子已经在那里就不动；返回空文字，输入框空着）。
-   * 原任务不动。移动失败时新任务保留（它是原会话的完整副本），错误照抛。
+   * 从一条消息分叉出新任务（docs/architecture/session-tree.md）：新任务同项目、同 cwd（worktree 任务的分叉记同一个 worktree）、同模型。
+   * 新会话文件由 studio 自己按 `root → 分叉点` 的单链裁剪后原子写入原父文件同目录（omp 的 `--fork` 整份复制，
+   * 会把父会话里已废弃的分支一起带进新会话），再用 `--resume=<新文件>` 起进程：新进程内存里没有旁支，原父文件一个字节不碰。
+   * `before-user` 把那条用户消息的原文返回给输入框；`after-answer` / `at-entry` / `before-entry` 返回空串。原任务不动。
    */
   async forkTask(id: TaskId, entryId: string | null, mode: ForkMode): Promise<ForkResult> {
     const source = this.#runner(id);
     const { sourceFile, point } = await source.prepareFork(entryId, mode);
+    const now = new Date();
+    const newId = randomUUID();
+    const pruned = pruneSessionForFork(await readFile(sourceFile, "utf8"), {
+      newId,
+      sourceFile,
+      leafId: point.leafId,
+      now: now.toISOString(),
+    });
+    const sessionFile = forkSessionFilePath(sourceFile, newId, now);
+    await writeFileAtomic(sessionFile, pruned.text, "fork");
     const { projectId, title, model, thinkingLevel, worktreePath, worktreeBranch, worktreeBase, cwd } = source.record;
     const record = await this.#deps.registry.addTask({
       projectId,
-      sessionFile: null,
-      forkFrom: sourceFile,
+      sessionFile,
+      forkFrom: null,
       // 沿用原标题，不加"分叉"后缀：侧栏把分叉缩进在原会话下面（SessionSummary.parentId）。
       // 控制台标题（见 #replaceConsoleTitles）不沿用：留空，分叉起来后用 omp 的标题。
       title: looksLikeConsoleTitle(title) ? "" : title,
@@ -728,19 +743,7 @@ export class TaskPool {
     const forked = this.#adopt(record);
     this.#deps.events.state(forked.state);
     await forked.start();
-    if (point.mode === "after-answer") {
-      await forked.moveToAnswer(point.answer);
-      return { task: forked.state, text: "" };
-    }
-    if (point.mode === "at-entry" || point.mode === "before-entry") {
-      await forked.moveToEntry(point.target);
-      return { task: forked.state, text: "" };
-    }
-    if (point.mode === "before-user") {
-      const { text } = await forked.rewindTo(point.entryId, point.target);
-      return { task: forked.state, text };
-    }
-    throw new Error("unsupported fork point");
+    return { task: forked.state, text: point.text };
   }
 
   async branchTask(id: TaskId, entryId: string, summarize = false, include = false): Promise<BranchTaskResult> {

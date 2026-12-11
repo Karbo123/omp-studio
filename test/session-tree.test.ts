@@ -158,6 +158,31 @@ describe("buildSessionTree", () => {
     ]);
   });
 
+  it("同一用户下多条分支：各自生成 AI Output，不把兄弟分支的回答揉成一个节点", () => {
+    const u1 = user("u1", null, "问");
+    const a1 = reply("a1", "u1");
+    const a2 = reply("a2", "u1");
+    u1.children.push(a1, a2);
+    expect(buildSessionTree([u1], "a2").map((node) => [node.entryId, node.kind, node.parent, node.current])).toEqual([
+      ["u1", "user", null, false],
+      ["a1", "assistant", "u1", false],
+      ["a2", "assistant", "u1", true],
+    ]);
+  });
+
+  it("叶子停在工具调用 / 工具结果上时，合并后的 AI Output 仍在当前分支", () => {
+    const tree = chain(
+      user("u1", null, "问"),
+      message("c", "u1", "assistant", [{ type: "toolCall", id: "t1", name: "read", arguments: {} }]),
+      message("r", "c", "toolResult", [{ type: "toolResult", toolCallId: "t1", content: [] }]),
+      reply("a1", "r"),
+    );
+    const nodes = buildSessionTree([tree], "r");
+    const ai = nodes.find((node) => node.kind === "assistant");
+    expect(ai).toMatchObject({ entryId: "a1", onCurrentBranch: true, current: true });
+    expect(ai?.entryIds).toEqual(["c", "r", "a1"]);
+  });
+
   it("畸形节点（缺 entry / children、没有 id）跳过，不抛错", () => {
     const tree = [null, { entry: null, children: [] }, { entry: {}, children: "x" }, user("u1", null, "好")];
     expect(buildSessionTree(tree, "u1").map((n) => n.entryId)).toEqual(["u1"]);
@@ -288,6 +313,30 @@ describe("buildSessionTree", () => {
         ["u2", undefined],
       ]);
       expect(nodes[2]).not.toHaveProperty("label");
+    });
+
+    it("标签清空后不复活；没有时间戳的清除记录不会覆盖更早的有效标签", () => {
+      const u1 = user("u1", null, "问");
+      const a1 = reply("a1", "u1");
+      const tag = entry("label", "l1", "a1", {
+        targetId: "a1",
+        label: "标签",
+        timestamp: "2026-10-22T11:00:00.000Z",
+      });
+      const clear = entry("label", "l2", "l1", { targetId: "a1", label: "" });
+      u1.children.push(a1);
+      a1.children.push(tag);
+      tag.children.push(clear);
+      // 没有 timestamp 的清除记录不能盖掉 11:00 的有效标签。
+      expect(buildSessionTree([u1], "l2")[1]?.label).toBe("标签");
+
+      const clearAt = entry("label", "l3", "l2", {
+        targetId: "a1",
+        label: "",
+        timestamp: "2026-10-22T12:00:00.000Z",
+      });
+      clear.children.push(clearAt);
+      expect(buildSessionTree([u1], "l3")[1]).not.toHaveProperty("label");
     });
 
     it("标签的先后看 timestamp，不看树里的遍历顺序（分支里晚打的标签赢）", () => {

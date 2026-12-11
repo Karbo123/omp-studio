@@ -248,7 +248,7 @@ for (const [locale, colorScheme] of [
       await expect(notes.getByTestId("sidebar-project-new")).toHaveCSS("opacity", "0");
       await expect(notes.getByTestId("sidebar-session")).toHaveText(/^写笔记/);
       await expect(notes.getByTestId("sidebar-session")).not.toContainText("\ue5fa");
-      await expect(notes.getByTestId("sidebar-session").locator("svg")).toHaveCount(0);
+      await expect(notes.getByTestId("sidebar-session").locator(".sb-row-main svg")).toHaveCount(0);
       await notes.getByTestId("sidebar-project-new").click();
       await expect.poll(async () => (await mainCalls(app, "ensureSessionProject"))[0]?.[0]).toBe("sess-notes");
       await expect(myApp.locator(".sb-group-more")).toHaveCount(1);
@@ -519,6 +519,15 @@ test("文件夹顺序：拖动换位置，Alt+↑/↓ 移一格；任务跑完�
     await head("api server").dragTo(head(first!), { targetPosition: { x: 20, y: 2 } });
     await expect.poll(labels).toEqual(["api server", first, second]);
 
+    // 拖到自己头上再松手：顺序不变（不能把第二个文件夹当成"移到最前"）。
+    const self = head(first!);
+    const dataTransfer = await page.evaluateHandle(() => new DataTransfer());
+    await self.dispatchEvent("dragstart", { dataTransfer });
+    await expect(history.getByRole("region", { name: first! })).toHaveAttribute("data-dragging", "true");
+    await self.dispatchEvent("dragover", { dataTransfer });
+    await self.dispatchEvent("drop", { dataTransfer });
+    await expect.poll(labels).toEqual(["api server", first, second]);
+
     // 键盘：焦点在头部，Alt+↓ 两次回到最后；焦点留在它的头部上。
     const toggle = history.getByRole("region", { name: "api server" }).locator(".sb-group-toggle");
     await toggle.focus();
@@ -659,7 +668,7 @@ test('窗口重新获得焦点时重扫历史会话；从列表移除只藏起�
     );
     const archivedRow = sidebar.getByTestId("sidebar-session").filter({ hasText: "在终端里排查内存泄漏" });
     await archivedRow.click({ button: "right" });
-    await expect(page.getByRole("menuitem")).toHaveText(["删除会话…"]);
+    await expect(page.getByRole("menuitem")).toHaveText(["会话图", "删除会话…"]);
     await page.getByTestId("session-menu-delete").click();
     const dialog = page.getByTestId("delete-session-dialog");
     await expect(dialog).toContainText("在终端里排查内存泄漏");

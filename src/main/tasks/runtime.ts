@@ -33,6 +33,7 @@ import { TaskPool, type WorktreeOps } from "./task-pool.ts";
 import { pathKey, TaskRegistry } from "./task-registry.ts";
 import { pruneStagedImages } from "./staged-images.ts";
 import { sessionLeaseHeld } from "../history/session-lease.ts";
+import { resolveSessionFileById } from "../history/session-index-instance.ts";
 import { runOmpCommand } from "../usage/usage-service.ts";
 import { serviceCwd } from "../service/service-omp.ts";
 import { petOnTaskNotice, petOnTaskRemoved, petOnTaskState } from "../pet/pet-service.ts";
@@ -133,6 +134,7 @@ function createPool(): Promise<TaskPool> {
       const executable = await getOmpExecutable();
       return sessionLeaseHeld(runOmpCommand(executable.path, await serviceCwd(), LEASE_TIMEOUT_MS), sessionFile);
     },
+    resolveSessionFile: resolveSessionFileById,
     tsp: {
       buildLaunch: async (record, project, options) => {
         // worktree 任务以 worktree 根为 cwd（omp 会话绑 cwd，只能在 spawn 时定）；omp 里 `/move` 过的任务从新目录恢复（会话文件已搬过去，OSC 7）。

@@ -224,7 +224,7 @@ describe("子代理开始时刻（TaskState.agentStartedAt）", () => {
 describe("--resume 之后的旧子代理（omp 18.12.6 实测形状）", () => {
   const add = (id: string, parent: string, k: string, p: Record<string, unknown> = {}) =>
     ["add", id, parent, null, { id, k, p }] as const;
-  function resumed(cardStatus: string): TspDocument {
+  function resumed(cardStatus: string, agentProps: Record<string, unknown> = {}): TspDocument {
     const doc = createDocument();
     applyMessage(doc, { verb: "o", body: { id: "s:1", mode: "inline", title: "omp", role: "omp.session" } });
     applyMessage(doc, {
@@ -240,6 +240,7 @@ describe("--resume 之后的旧子代理（omp 18.12.6 实测形状）", () => {
             task: "# Target No files. # Change 1. Run `echo hi`.",
             status: "pending",
             stats: { took: 0 },
+            ...agentProps,
           }),
           add("v.Alpha/0", "v.Alpha", "md", {
             role: "omp.task.assignment",
@@ -261,6 +262,22 @@ describe("--resume 之后的旧子代理（omp 18.12.6 实测形状）", () => {
     const doc = resumed("running");
     expect(listAgents(doc).map((agent) => agent.status)).toEqual(["pending"]);
     expect(countActiveAgents(doc)).toBe(1);
+  });
+
+  it("后台子代理的 task 卡片在工具调用返回时就变成 done（omp 19.4 实测）：子代理还在跑、有用量，保持 running", () => {
+    const doc = resumed("done", {
+      status: "running",
+      tool: { name: "bash", intent: "Reading port rewind implementation" },
+      stats: { took: 0, age: 0, tools: 3, tokens: 1800, done: 0.55 },
+    });
+    expect(listAgents(doc).map((agent) => agent.status)).toEqual(["running"]);
+    expect(countActiveAgents(doc)).toBe(1);
+    expect(listAgents(doc)[0]!.stats.done).toBeCloseTo(0.55);
+  });
+
+  it("卡片 done、节点还是 running 但只有 took: 0（重放的旧节点）：照旧算挂起", () => {
+    const doc = resumed("done", { status: "running", stats: { took: 0 } });
+    expect(listAgents(doc).map((agent) => agent.status)).toEqual(["parked"]);
   });
 
   it("任务说明原文取 omp.task.assignment 子节点（带换行），不是压成一行的 task", () => {

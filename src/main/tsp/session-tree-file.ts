@@ -3,6 +3,7 @@
 // 不能拿它们当叶子。omp 往文件里追加的每个消息都挂在当时的叶子下面（实测 omp 18.12.5）。
 // 例外：`/tree` 在进程内移动叶子，移动本身不写文件，下一个新条目出现之前文件看不出来；`LeafOverride` 就是给这段空档用的
 // （studio 自己发起的回溯会记下来，见 TspRunner.rewindTo）。
+import path from "node:path";
 import type { PreCompactionNode, SessionTreeNode } from "../../shared/ipc.ts";
 import { isRecord } from "../../shared/type-guards.ts";
 import { buildSessionTree, userEntryFullText, userEntryText } from "../tasks/session-tree.ts";
@@ -343,4 +344,178 @@ function fullUserText(entry: Record<string, unknown>): string {
       isRecord(block) && block["type"] === "text" && typeof block["text"] === "string" ? [block["text"]] : [],
     )
     .join("\n");
+}
+
+// ───── 分叉：新会话文件（docs/architecture/session-tree.md）─────
+// omp 的 `--fork` 整份复制父会话文件（含被放弃的分支），起出来的新会话在会话树 / 会话图里都带着那些废弃分支。
+// 这里在起进程之前先按 `root → 分叉点` 的单链写一份新文件，再用 `--resume` 启动：新进程内存里没有任何旁支，
+// 原父会话文件一个字节不碰。omp 的分叉头字段（parentSession / forkTrigger / forkedAt / branchOf /
+// providerPromptCacheKey）照它自己的消息级分叉实测格式写（omp 19.4.8）。
+
+/** omp 18.12+ 会话文件第一行是定宽标题槽（实测 255 字节 + 换行 = 256）；裁剪时按原行宽度补齐，不改变格式。 */
+export interface ForkPruneOptions {
+  /** 新会话 id（小写 UUID）。 */
+  newId: string;
+  /** 原会话文件路径：写进新会话头的 parentSession（omp 的消息级分叉就是这么写的）。 */
+  sourceFile: string;
+  /** 分叉点条目 id（新文件的最后一个条目）；null = 分叉点在第一条消息之前，只保留标题槽和会话头。 */
+  leafId: string | null;
+  /** 当前时间（ISO 8601）：标题槽 updatedAt 和新会话头 timestamp。 */
+  now: string;
+}
+
+export interface PrunedSessionFile {
+  /** 新会话文件的完整文本（每行一个 JSON，末尾带换行）。 */
+  text: string;
+  /** 保留的条目数（不含标题槽和会话头）。 */
+  entries: number;
+}
+
+interface RawLine {
+  id: string;
+  parentId: string | null;
+  line: string;
+  value: Record<string, unknown>;
+}
+
+/**
+ * 会话文件文本 → 线性裁剪后的新会话文件文本：只留 `root → leafId` 这一条父链（模型切换、自定义条目这些
+ * 挂在链上的非消息条目也要留，实测 omp 会把消息挂在 `model_usage` 下面），丢掉所有旁支。
+ * 链上每一条都按原样输出，只把断链时第一条的 parentId 置空。
+ */
+export function pruneSessionForFork(sourceText: string, options: ForkPruneOptions): PrunedSessionFile {
+  let slot: { value: Record<string, unknown>; bytes: number } | null = null;
+  let header: Record<string, unknown> | null = null;
+  const entries: RawLine[] = [];
+  const rawLines = sourceText.split("\n");
+  let lastContentIndex = -1;
+  for (let index = 0; index < rawLines.length; index += 1) {
+    if ((rawLines[index] as string).trim() !== "") lastContentIndex = index;
+  }
+  for (let index = 0; index < rawLines.length; index += 1) {
+    const trimmed = (rawLines[index] as string).trim();
+    if (trimmed === "") continue;
+    let value: unknown;
+    try {
+      value = JSON.parse(trimmed);
+    } catch {
+      // 和 parseSessionEntries 同一容错：只跳过写到一半的最后一行，中间的坏行说明文件坏了。
+      if (index === lastContentIndex) break;
+      throw new Error("session file has a line that is not valid JSON");
+    }
+    if (!isRecord(value)) throw new Error("session file has a line that is not a JSON object");
+    const type = value["type"];
+    if (header === null && type === "title") {
+      // 旧版文件没有标题槽；有就只认第一条（omp 也是只读第一行）。
+      slot ??= { value, bytes: Buffer.byteLength(trimmed, "utf8") };
+      continue;
+    }
+    if (header === null) {
+      if (type !== "session") throw new Error("session file does not start with a session header");
+      header = value;
+      continue;
+    }
+    const id = value["id"];
+    if (typeof id !== "string") continue;
+    entries.push({
+      id,
+      parentId: typeof value["parentId"] === "string" ? value["parentId"] : null,
+      line: trimmed,
+      value,
+    });
+  }
+  if (header === null) throw new Error("session file does not start with a session header");
+  const sourceId = header["id"];
+  if (typeof sourceId !== "string" || sourceId === "") throw new Error("session header has no id");
+
+  const byId = new Map(entries.map((entry) => [entry.id, entry] as const));
+  if (options.leafId !== null && !byId.has(options.leafId)) throw new Error("the fork point is not in this session");
+  // 从分叉点沿 parentId 走到根：这条链就是新会话的全部历史。
+  const keep = new Set<string>();
+  for (let current = options.leafId; current !== null && !keep.has(current);) {
+    const entry = byId.get(current);
+    if (entry === undefined) break;
+    keep.add(current);
+    current = entry.parentId;
+  }
+  const kept = entries.filter((entry) => keep.has(entry.id));
+  const root = kept[0];
+  const body = kept.map((entry) =>
+    entry === root && entry.parentId !== null && !keep.has(entry.parentId)
+      ? // 断链（父条目不在文件里）：把链头接到 null，别让新文件一开头就指向不存在的条目。
+        JSON.stringify({ ...entry.value, parentId: null })
+      : entry.line,
+  );
+
+  // label 条目挂在打标当时的文件叶子上，不一定是 `root → leafId` 这条链上的条目：直接按 keep 过滤会丢掉
+  // 分叉点之前给早期节点打的标签。按 buildSessionTree 的口径（时间戳晚者胜、同时间文件靠后者胜）算出每个
+  // 目标的最终状态，把不在链上的最终 label 重接到链尾：新文件仍是一条闭合的单链，omp 和会话树都能恢复标签。
+  const finalLabels = new Map<string, { entry: RawLine; label: string | null; at: number; order: number }>();
+  for (let index = 0; index < entries.length; index += 1) {
+    const entry = entries[index] as RawLine;
+    if (entry.value["type"] !== "label") continue;
+    const target = entry.value["targetId"];
+    if (typeof target !== "string" || !keep.has(target)) continue;
+    const raw = entry.value["label"];
+    const time = typeof entry.value["timestamp"] === "string" ? Date.parse(entry.value["timestamp"]) : Number.NaN;
+    const at = Number.isNaN(time) ? 0 : time;
+    const previous = finalLabels.get(target);
+    if (previous === undefined || at >= previous.at) {
+      finalLabels.set(target, {
+        entry,
+        label: typeof raw === "string" && raw.trim() !== "" ? raw.trim() : null,
+        at,
+        order: index,
+      });
+    }
+  }
+  let tailId = kept.at(-1)?.id ?? null;
+  for (const record of [...finalLabels.values()].sort((left, right) => left.order - right.order)) {
+    if (keep.has(record.entry.id)) continue;
+    // 空标签只在链上还留着更早的非空标签时需要：它负责把那个标签清掉。否则追加一个清除条目没有意义。
+    const clearsKeptLabel =
+      record.label === null &&
+      kept.some(
+        (entry) =>
+          entry.value["type"] === "label" &&
+          entry.value["targetId"] === record.entry.value["targetId"] &&
+          typeof entry.value["label"] === "string" &&
+          entry.value["label"].trim() !== "",
+      );
+    if (record.label === null && !clearsKeptLabel) continue;
+    body.push(JSON.stringify({ ...record.entry.value, parentId: tailId }));
+    tailId = record.entry.id;
+  }
+
+  const lines = [
+    ...(slot === null ? [] : [rebuildTitleSlot(slot.value, slot.bytes, options.now)]),
+    JSON.stringify({
+      ...header,
+      id: options.newId,
+      timestamp: options.now,
+      parentSession: options.sourceFile,
+      forkTrigger: "edit",
+      branchOf: sourceId,
+      providerPromptCacheKey:
+        typeof header["providerPromptCacheKey"] === "string" ? header["providerPromptCacheKey"] : sourceId,
+      ...(options.leafId === null ? {} : { forkedAt: options.leafId }),
+    }),
+    ...body,
+  ];
+  return { text: `${lines.join("\n")}\n`, entries: body.length };
+}
+
+/** 重建标题槽：保留标题与来源，更新时间换成 now；只有原本就有 pad 或确实需要补齐宽度时才写 pad。 */
+function rebuildTitleSlot(value: Record<string, unknown>, bytes: number, now: string): string {
+  const hasPad = "pad" in value;
+  const base: Record<string, unknown> = { ...value, updatedAt: now, ...(hasPad ? { pad: "" } : {}) };
+  const pad = Math.max(0, bytes - Buffer.byteLength(JSON.stringify(base), "utf8"));
+  if (!hasPad && pad === 0) return JSON.stringify(base);
+  return JSON.stringify({ ...base, pad: " ".repeat(pad) });
+}
+
+/** 新会话文件路径：和原父文件同目录、同 omp 命名（`<YYYY-MM-DDTHH-MM-SS-SSSZ>_<id>.jsonl`）。 */
+export function forkSessionFilePath(sourceFile: string, id: string, now: Date): string {
+  const stamp = now.toISOString().replace(/[:.]/g, "-");
+  return path.join(path.dirname(sourceFile), `${stamp}_${id}.jsonl`);
 }

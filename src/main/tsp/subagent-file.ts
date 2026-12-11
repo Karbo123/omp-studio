@@ -82,8 +82,8 @@ async function readTail(file: string, max: number): Promise<{ text: string; trun
   }
 }
 
-/** 读一个子代理的记录和最终输出；文件不存在、读失败都以 `unavailable` + 原因返回，不抛错（界面照常显示别的内容）。 */
-export async function readSubagentRecord(sessionFile: string | null, name: string): Promise<TspSubagentRecord> {
+/** 读一个候选会话文件旁的子代理记录。 */
+async function readSubagentRecordAt(paths: SubagentPaths): Promise<TspSubagentRecord> {
   const empty: TspSubagentRecord = {
     messages: null,
     truncated: false,
@@ -92,9 +92,6 @@ export async function readSubagentRecord(sessionFile: string | null, name: strin
     error: null,
     fallbackModel: null,
   };
-  if (sessionFile === null) return { ...empty, unavailable: "no_session" };
-  const paths = subagentPaths(sessionFile, name);
-  if (!paths) return { ...empty, unavailable: "error", error: `invalid subagent name: ${name}` };
   let record: TspSubagentRecord = { ...empty };
   try {
     const { text, truncated } = await readTail(paths.jsonl, subagentLimits.detailBytes);
@@ -119,4 +116,44 @@ export async function readSubagentRecord(sessionFile: string | null, name: strin
       record = { ...record, unavailable: "error", error: error instanceof Error ? error.message : String(error) };
   }
   return record;
+}
+
+/**
+ * 读一个子代理的记录和最终输出；文件不存在、读失败都以 `unavailable` + 原因返回，不抛错（界面照常显示别的内容）。
+ * `sessionFile` 可以是候选列表（当前会话 + 回溯前 + fork 父会话）：omp 换会话文件时旧记录留在旧文件旁，
+ * 前一个候选缺失且没有 `.md` 时继续往历史文件找。
+ */
+export async function readSubagentRecord(
+  sessionFile: string | readonly string[] | null,
+  name: string,
+): Promise<TspSubagentRecord> {
+  const empty: TspSubagentRecord = {
+    messages: null,
+    truncated: false,
+    output: null,
+    unavailable: null,
+    error: null,
+    fallbackModel: null,
+  };
+  const files = sessionFile === null ? [] : typeof sessionFile === "string" ? [sessionFile] : sessionFile;
+  if (files.length === 0) return { ...empty, unavailable: "no_session" };
+  if (!isAgentName(name)) return { ...empty, unavailable: "error", error: `invalid subagent name: ${name}` };
+  let missing: TspSubagentRecord | null = null;
+  let sawPath = false;
+  for (const file of files) {
+    const paths = subagentPaths(file, name);
+    if (!paths) continue;
+    sawPath = true;
+    const record = await readSubagentRecordAt(paths);
+    // 找到了记录（哪怕是为空的消息列表）或确定性错误：以它为准，不再往更旧的文件回退。
+    if (record.messages !== null || record.output !== null || record.unavailable !== "no_file") return record;
+    missing ??= record;
+  }
+  return (
+    missing ?? {
+      ...empty,
+      unavailable: "error",
+      error: sawPath ? `invalid session file: ${name}` : `invalid subagent name: ${name}`,
+    }
+  );
 }
