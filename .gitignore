@@ -38,3 +38,6 @@ key.txt
 
 # 本机的 hook 名单（私人信息正则、不能出现的名字），不进仓库
 .githooks/*.local.txt
+
+/release-92b6971/
+/release-92b6971-fix/

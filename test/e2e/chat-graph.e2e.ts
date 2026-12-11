@@ -515,8 +515,9 @@ for (const viewport of [
       await expect(dialog).toBeHidden();
 
       await forked.hover();
-      await forked.getByRole("button", { name: "More actions" }).click();
-      await page.getByTestId("session-menu-chat-graph").click();
+      const sessionGraph = forked.getByTestId("session-chat-graph");
+      await expect(sessionGraph).toBeVisible();
+      await sessionGraph.click();
       await expect(dialog).toBeVisible();
       await expect(page.getByTestId("chat-graph-curve")).toHaveCount(3);
     } finally {
