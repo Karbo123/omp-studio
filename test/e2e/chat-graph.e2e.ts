@@ -168,6 +168,11 @@ async function stubMain(app: LaunchedApp["app"]): Promise<void> {
       stub("listProjects", () => data.projects);
       stub("listTasks", () => [data.task]);
       stub("openTask", () => undefined);
+      // 历史会话行点 ⋯ 时前端会先恢复成任务，再展开完整任务菜单。
+      stub("resumeSession", (sessionId) => {
+        if (sessionId !== "s2") throw new Error(`unexpected resume: ${String(sessionId)}`);
+        return { ...data.task, id: "t2", title: "Forked session" };
+      });
       stub("listSessions", () => data.sessions);
       stub("getProjectChatGraph", () => data.graph);
       const doFork = () => {
@@ -515,9 +520,10 @@ for (const viewport of [
       await expect(dialog).toBeHidden();
 
       await forked.hover();
-      const sessionGraph = forked.getByTestId("session-chat-graph");
-      await expect(sessionGraph).toBeVisible();
-      await sessionGraph.click();
+      await forked.getByRole("button", { name: "More actions" }).click();
+      const sessionMenu = page.getByRole("menu");
+      await expect(sessionMenu.getByTestId("task-menu-restart")).toBeVisible();
+      await sessionMenu.getByTestId("task-menu-chat-graph").click();
       await expect(dialog).toBeVisible();
       await expect(page.getByTestId("chat-graph-curve")).toHaveCount(3);
     } finally {
